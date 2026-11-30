@@ -363,6 +363,29 @@ fn options(app: &mut App, ui: &mut Ui) {
         changed |= widgets::switch_row(ui, t("Display delete confirmation dialog"), &mut app.s.confirm_delete);
         ui.add_space(10.0);
         ui.separator();
+        widgets::section_title(ui, t("Quick access"));
+        ui.label(
+            egui::RichText::new(t("Pinned folders go to Quick access, pinned files to the favorites bar."))
+                .font(theme::body(12.0))
+                .color(p.on_surface_variant),
+        );
+        ui.add_space(4.0);
+        let r = widgets::pill_button(
+            ui,
+            Some(icons::ICON_PUSH_PIN),
+            t("Import pinned items from Windows Explorer"),
+            false,
+            cfg!(windows),
+            widgets::Variant::Outlined,
+        );
+        if r.clicked() {
+            app.cmds.push(Cmd::ImportExplorerPins);
+        }
+        if !cfg!(windows) {
+            r.on_disabled_hover_text(t("Only available on Windows"));
+        }
+        ui.add_space(10.0);
+        ui.separator();
         widgets::section_title(ui, t("Search index"));
         let st = crate::index::status();
         let status = if let Some(r) = &st.crawling {

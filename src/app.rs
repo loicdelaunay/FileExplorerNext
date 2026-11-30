@@ -138,6 +138,7 @@ pub enum Cmd {
     ExpandTree(PathBuf),
     RemoveRecent(String),
     ExtractAll(PathBuf),
+    ImportExplorerPins,
     Find,
     ToggleFavBar,
     AddFavorite(PathBuf),
@@ -869,6 +870,7 @@ impl App {
                     }
                 }
                 AppEvent::Toast(s) => self.toast(s),
+                AppEvent::ExplorerPins(res) => self.import_explorer_pins(res),
                 AppEvent::Quick { req, entries } => crate::ui::palette::on_results(self, req, entries),
                 AppEvent::Fonts(list) => crate::ui::fonts::add_fallbacks(ctx, list),
             }
@@ -1438,10 +1440,61 @@ impl App {
                     self.mark_settings_dirty();
                 }
             }
+            Cmd::ImportExplorerPins => {
+                self.toast(t("Importing pinned items…"));
+                std::thread::Builder::new()
+                    .name("import-pins".into())
+                    .spawn(|| crate::events::emit(AppEvent::ExplorerPins(crate::platform::explorer_pinned_items())))
+                    .ok();
+            }
             Cmd::ExtractAll(archive) => {
                 let dest = crate::archive::default_extract_dir(&archive);
                 ops::start(Op::Extract { archive, dest });
             }
+        }
+    }
+
+    /// Adds Explorer's pinned folders to Quick access and pinned files to the
+    /// favorites bar (duplicates are skipped).
+    fn import_explorer_pins(&mut self, res: Result<(Vec<PathBuf>, Vec<PathBuf>), String>) {
+        let (folders, files) = match res {
+            Ok(v) => v,
+            Err(e) => {
+                self.error(t("Import pinned items from Windows Explorer"), e);
+                return;
+            }
+        };
+        let mut n_folders = 0;
+        for f in folders {
+            if !self.pins.iter().any(|x| util::paths_equal(x, &f)) {
+                self.pins.push(f);
+                n_folders += 1;
+            }
+        }
+        if n_folders > 0 {
+            self.save_pins();
+        }
+        let before = self.s.favorites.len();
+        let new_files: Vec<PathBuf> = files
+            .into_iter()
+            .filter(|f| !self.s.favorites.iter().any(|x| util::paths_equal(&x.path, f)))
+            .collect();
+        if !new_files.is_empty() {
+            crate::ui::favbar::add(self, new_files);
+        }
+        let n_files = self.s.favorites.len() - before;
+        self.toasts.clear();
+        if n_folders + n_files == 0 {
+            self.toast(t("No new pinned items to import"));
+        } else {
+            self.toast(format!(
+                "{} : {} {}, {} {}",
+                t("Imported"),
+                n_folders,
+                t("folders into Quick access"),
+                n_files,
+                t("files into favorites")
+            ));
         }
     }
 

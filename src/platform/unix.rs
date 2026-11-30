@@ -211,3 +211,8 @@ pub fn background_thread_priority() {
         let _ = libc::nice(10);
     }
 }
+
+/// Windows Explorer pins only exist on Windows.
+pub fn explorer_pinned_items() -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    Err(crate::i18n::t("Only available on Windows").to_string())
+}

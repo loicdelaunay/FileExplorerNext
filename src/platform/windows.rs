@@ -619,3 +619,64 @@ pub fn background_thread_priority() {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Import from Windows Explorer
+
+/// Items pinned in Windows Explorer's Quick access / Home: (folders, files).
+/// Uses the shell namespace Explorer itself displays and the
+/// `System.Home.IsPinned` property (Windows 11) to tell pinned items from
+/// frequent ones. If that property is unknown (older Windows 10 builds), every
+/// Quick access folder is returned.
+pub fn explorer_pinned_items() -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    use windows::core::Interface;
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
+    use windows::Win32::UI::Shell::{IEnumShellItems, IShellItem, IShellItem2, BHID_EnumItems, SIGDN_FILESYSPATH};
+    init_com_for_thread();
+    unsafe {
+        let home: IShellItem = SHCreateItemFromParsingName(
+            windows::core::w!("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}"),
+            None,
+        )
+        .map_err(|e| e.message().to_string())?;
+        let items: IEnumShellItems = home
+            .BindToHandler(None, &BHID_EnumItems)
+            .map_err(|e| e.message().to_string())?;
+        let mut key = PROPERTYKEY::default();
+        let has_pin_key = PSGetPropertyKeyFromName(windows::core::w!("System.Home.IsPinned"), &mut key).is_ok();
+        let (mut folders, mut files) = (Vec::new(), Vec::new());
+        loop {
+            let mut batch: [Option<IShellItem>; 1] = [None];
+            let mut fetched = 0u32;
+            if items.Next(&mut batch, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            let Some(item) = batch[0].take() else { break };
+            let Ok(pw) = item.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+            let path = PathBuf::from(pw.to_string().unwrap_or_default());
+            windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            let pinned = if has_pin_key {
+                item.cast::<IShellItem2>()
+                    .ok()
+                    .and_then(|i2| i2.GetBool(&key).ok())
+                    .map(|b| b.as_bool())
+                    .unwrap_or(false)
+            } else {
+                path.is_dir()
+            };
+            if !pinned {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.is_file() {
+                files.push(path);
+            }
+        }
+        Ok((folders, files))
+    }
+}

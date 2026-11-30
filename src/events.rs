@@ -63,6 +63,8 @@ pub enum AppEvent {
     },
     Preview(crate::preview::PreviewResult),
     Toast(String),
+    /// Result of importing Windows Explorer's pinned items: (folders, files).
+    ExplorerPins(Result<(Vec<PathBuf>, Vec<PathBuf>), String>),
     /// Index results for the Ctrl+K palette.
     Quick {
         req: u64,
