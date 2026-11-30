@@ -1,18 +1,15 @@
-//! Favorites bar: a Material "navigation rail" on the right edge of the
-//! window. Any file or folder can be added from its context menu; each
-//! favorite has its own name, color and icon.
+//! Favorites: shown at the top of the navigation pane, like pinned items.
+//! Any file or folder can be added from its context menu; each favorite has
+//! its own name, color and icon (see `edit_ui`).
 
-use crate::app::{App, Cmd, Dialog, DragPayload};
+use crate::app::App;
 use crate::i18n::t;
-use crate::model::Location;
 use crate::settings::Favorite;
 use crate::ui::icons::{self, Icon};
 use crate::ui::{theme, widgets};
 use crate::util;
-use egui::{pos2, vec2, Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{vec2, Color32, Sense, Stroke, StrokeKind, Ui};
 use std::path::{Path, PathBuf};
-
-pub const WIDTH: f32 = 84.0;
 
 /// Icons offered in the customization dialog (stable names are persisted).
 pub const ICONS: &[(&str, Icon)] = &[
@@ -108,138 +105,6 @@ pub fn make_favorite(path: &Path) -> Favorite {
         label,
         icon: icon.to_string(),
         color,
-    }
-}
-
-fn location_for(path: &Path) -> Option<Location> {
-    if path.is_dir() {
-        Some(Location::Folder(path.to_path_buf()))
-    } else if crate::archive::is_archive(path) {
-        Some(Location::Archive {
-            archive: path.to_path_buf(),
-            inner: String::new(),
-        })
-    } else {
-        None
-    }
-}
-
-pub fn show(app: &mut App, ui: &mut Ui) {
-    let p = app.pal;
-    let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0, p.bg);
-    let header = Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(rect.width(), 26.0));
-    icons::paint(ui.painter(), header.center(), icons::filled(icons::ICON_STAR), 18.0, p.on_surface_variant);
-    let mut y = header.max.y + 6.0;
-    let favs = app.s.favorites.clone();
-    let current = app.tab().loc.clone();
-    let drag = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx());
-    for (i, f) in favs.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(rect.min.x + 4.0, y), vec2(rect.width() - 8.0, 62.0));
-        y += 64.0;
-        if r.min.y > rect.max.y {
-            break;
-        }
-        let resp = ui.interact(r, Id::unique(("fav", i, &f.path)), Sense::click());
-        let color = Color32::from_rgb(f.color[0], f.color[1], f.color[2]);
-        let active = match (&current, location_for(&f.path)) {
-            (Location::Folder(c), Some(Location::Folder(fp))) => util::paths_equal(c, &fp),
-            (a, Some(b)) => *a == b,
-            _ => false,
-        };
-        let is_drop = drag && resp.contains_pointer() && f.path.is_dir();
-        let pill = Rect::from_center_size(pos2(r.center().x, r.min.y + 20.0), vec2(56.0, 32.0));
-        let painter = ui.painter();
-        let bg = if is_drop {
-            color.gamma_multiply(0.55)
-        } else if active {
-            color.gamma_multiply(0.38)
-        } else if resp.hovered() {
-            color.gamma_multiply(0.26)
-        } else {
-            color.gamma_multiply(0.15)
-        };
-        painter.rect_filled(pill, 16, bg);
-        if active {
-            painter.rect_stroke(pill, 16, Stroke::new(1.5, color), StrokeKind::Inside);
-        }
-        icons::paint(painter, pill.center(), icon_by_name(&f.icon), 22.0, color);
-        let fg = if active { p.on_surface } else { p.on_surface_variant };
-        let font = if active { theme::semibold(11.5) } else { theme::body(11.5) };
-        let g = widgets::elided_centered(ui, &f.label, font, fg, r.width() - 4.0, 1);
-        ui.painter().galley(pos2(widgets::center_x(&g, r.center().x), pill.max.y + 4.0), g, fg);
-        let resp = resp.on_hover_text(f.path.to_string_lossy());
-        if resp.clicked() {
-            match location_for(&f.path) {
-                Some(loc) => app.cmds.push(Cmd::Navigate(loc)),
-                None => app.cmds.push(Cmd::OpenPath(f.path.clone())),
-            }
-        }
-        if resp.middle_clicked() {
-            if let Some(loc) = location_for(&f.path) {
-                app.cmds.push(Cmd::NewTab(Some(loc)));
-            }
-        }
-        if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
-            if f.path.is_dir() {
-                let copy = ui.input(|i| i.modifiers.command) || !crate::ui::content::same_volume(&payload.paths, &f.path);
-                app.cmds.push(Cmd::Drop {
-                    paths: payload.paths.clone(),
-                    dest: f.path.clone(),
-                    copy,
-                });
-            }
-        }
-        let n = favs.len();
-        let path = f.path.clone();
-        resp.context_menu(|ui| {
-            widgets::menu_frame(ui, 240.0);
-            if widgets::menu_item(ui, Some(icons::ICON_OPEN_IN_NEW), t("Open"), None, true).clicked() {
-                match location_for(&path) {
-                    Some(loc) => app.cmds.push(Cmd::Navigate(loc)),
-                    None => app.cmds.push(Cmd::OpenPath(path.clone())),
-                }
-            }
-            if let Some(loc) = location_for(&path) {
-                if widgets::menu_item(ui, Some(icons::ICON_TAB), t("Open in new tab"), None, true).clicked() {
-                    app.cmds.push(Cmd::NewTab(Some(loc)));
-                }
-            }
-            if !path.is_dir() && widgets::menu_item(ui, Some(icons::ICON_FOLDER_OPEN), t("Open file location"), None, true).clicked() {
-                app.cmds.push(Cmd::OpenLocation(path.clone()));
-            }
-            widgets::menu_separator(ui);
-            if widgets::menu_item(ui, Some(icons::ICON_PALETTE), t("Customize..."), None, true).clicked() {
-                app.dialog = Some(Dialog::EditFavorite(i));
-            }
-            if widgets::menu_item(ui, Some(icons::ICON_ARROW_UPWARD), t("Move up"), None, i > 0).clicked() {
-                app.s.favorites.swap(i, i - 1);
-                app.mark_settings_dirty();
-            }
-            if widgets::menu_item(ui, Some(icons::ICON_ARROW_DOWNWARD), t("Move down"), None, i + 1 < n).clicked() {
-                app.s.favorites.swap(i, i + 1);
-                app.mark_settings_dirty();
-            }
-            widgets::menu_separator(ui);
-            if widgets::menu_item(ui, Some(icons::ICON_DELETE), t("Remove from favorites"), None, true).clicked() {
-                app.cmds.push(Cmd::RemoveFavorite(i));
-            }
-        });
-    }
-    // "+" adds the current folder.
-    if let Some(cur) = current.path().map(Path::to_path_buf) {
-        let already = favs.iter().any(|f| util::paths_equal(&f.path, &cur));
-        if !already {
-            let r = Rect::from_center_size(pos2(rect.center().x, y + 18.0), vec2(40.0, 40.0));
-            if r.max.y < rect.max.y {
-                let resp = ui.put(r, |ui: &mut Ui| {
-                    widgets::icon_button_sized(ui, icons::ICON_ADD, 40.0, 20.0, t("Add current folder to favorites"), true, false)
-                });
-                if resp.clicked() {
-                    app.cmds.push(Cmd::AddFavorite(cur));
-                }
-            }
-        }
     }
 }
 

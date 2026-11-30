@@ -20,6 +20,10 @@ struct Row<'a> {
     loc: Location,
     expandable: Option<bool>,
     pinned: bool,
+    /// Index in the favorites (favorite rows have their own menu).
+    fav: Option<usize>,
+    /// For favorite files: opened instead of navigated to.
+    file: Option<PathBuf>,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -32,6 +36,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             ui.add_space(6.0);
             ui.spacing_mut().item_spacing.y = 1.0;
+            if app.s.fav_bar && !app.s.favorites.is_empty() {
+                favorites(app, ui);
+                separator(ui);
+            }
             let home = t("Home").to_string();
             row(app, ui, Row {
                 id: Id::unique("nav-home"),
@@ -42,6 +50,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 loc: Location::Home,
                 expandable: None,
                 pinned: false,
+                fav: None,
+                file: None,
             });
             let gallery = t("Gallery").to_string();
             row(app, ui, Row {
@@ -53,6 +63,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 loc: Location::Gallery,
                 expandable: None,
                 pinned: false,
+                fav: None,
+                file: None,
             });
             separator(ui);
 
@@ -74,6 +86,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     loc: Location::Folder(pin.clone()),
                     expandable: if has_children == Some(false) { None } else { Some(expanded) },
                     pinned: true,
+                    fav: None,
+                    file: None,
                 });
                 if expanded {
                     children(app, ui, pin, 1);
@@ -92,6 +106,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 loc: Location::ThisPc,
                 expandable: Some(open),
                 pinned: false,
+                fav: None,
+                file: None,
             });
             if r {
                 app.tree.this_pc_expanded = !open;
@@ -110,6 +126,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         loc: Location::Folder(d.path.clone()),
                         expandable: Some(expanded),
                         pinned: false,
+                        fav: None,
+                        file: None,
                     });
                     if expanded {
                         children(app, ui, &d.path, 2);
@@ -127,9 +145,46 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 loc: Location::RecycleBin,
                 expandable: None,
                 pinned: false,
+                fav: None,
+                file: None,
             });
             ui.add_space(12.0);
         });
+}
+
+/// Favorites, at the very top, drawn like pinned items (custom color and icon).
+fn favorites(app: &mut App, ui: &mut Ui) {
+    let favs = app.s.favorites.clone();
+    for (i, f) in favs.iter().enumerate() {
+        let color = Color32::from_rgb(f.color[0], f.color[1], f.color[2]);
+        let is_dir = f.path.is_dir();
+        let loc = if is_dir {
+            Location::Folder(f.path.clone())
+        } else if crate::archive::is_archive(&f.path) {
+            Location::Archive { archive: f.path.clone(), inner: String::new() }
+        } else {
+            // Not a place: the row opens the file.
+            Location::Folder(PathBuf::new())
+        };
+        let file = (!is_dir && !matches!(loc, Location::Archive { .. })).then(|| f.path.clone());
+        let expanded = is_dir && app.tree.expanded.contains(&f.path);
+        let has_children = app.tree.children.get(&f.path).map(|c| !c.is_empty());
+        row(app, ui, Row {
+            id: Id::unique(("nav-fav", i, &f.path)),
+            depth: 0,
+            icon: crate::ui::favbar::icon_by_name(&f.icon),
+            icon_color: color,
+            label: &f.label,
+            loc,
+            expandable: if !is_dir || has_children == Some(false) { None } else { Some(expanded) },
+            pinned: false,
+            fav: Some(i),
+            file,
+        });
+        if expanded {
+            children(app, ui, &f.path, 1);
+        }
+    }
 }
 
 fn separator(ui: &mut Ui) {
@@ -173,6 +228,8 @@ fn children(app: &mut App, ui: &mut Ui, path: &PathBuf, depth: usize) {
                     loc: Location::Folder(k.clone()),
                     expandable: if has_children == Some(false) { None } else { Some(expanded) },
                     pinned: false,
+                    fav: None,
+                    file: None,
                 });
                 if expanded {
                     children(app, ui, &k, depth + 1);
@@ -190,9 +247,9 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let row_rect = rect.shrink2(vec2(8.0, 0.0));
-    let current = app.tab().loc.search_root() == &r.loc;
+    let current = r.file.is_none() && app.tab().loc.search_root() == &r.loc;
     let drag = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx());
-    let is_drop = drag && resp.contains_pointer() && matches!(r.loc, Location::Folder(_));
+    let is_drop = drag && resp.contains_pointer() && r.file.is_none() && matches!(r.loc, Location::Folder(_));
     let painter = ui.painter();
     if is_drop {
         painter.rect_filled(row_rect, 16, p.primary_container);
@@ -220,16 +277,21 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
     let fg = if current { p.on_secondary_container } else { p.on_surface };
     icons::paint(painter, pos2(chev_c.x + 22.0, rect.center().y), r.icon, 19.0, r.icon_color);
     let text_x = chev_c.x + 38.0;
-    let max_w = row_rect.max.x - text_x - if r.pinned { 26.0 } else { 8.0 };
+    let max_w = row_rect.max.x - text_x - if r.pinned || r.fav.is_some() { 26.0 } else { 8.0 };
     let font = if current { theme::semibold(13.0) } else { theme::body(13.0) };
     let g = widgets::elided(ui, r.label, font, fg, max_w, 1);
     painter.galley(pos2(text_x, rect.center().y - g.size().y / 2.0), g, fg);
+    if r.fav.is_some() && resp.hovered() {
+        icons::paint(painter, pos2(row_rect.max.x - 14.0, rect.center().y), icons::filled(icons::ICON_STAR), 14.0, p.on_surface_variant);
+    }
     if r.pinned && resp.hovered() {
         icons::paint(painter, pos2(row_rect.max.x - 14.0, rect.center().y), icons::outlined(icons::ICON_PUSH_PIN), 15.0, p.on_surface_variant);
     }
 
     let mut toggled = false;
-    if resp.clicked() && !chevron_clicked {
+    if resp.clicked() && !chevron_clicked && r.file.is_some() {
+        app.cmds.push(Cmd::OpenPath(r.file.clone().unwrap_or_default()));
+    } else if resp.clicked() && !chevron_clicked {
         if matches!(r.loc, Location::ThisPc) && app.tab().loc == Location::ThisPc {
             toggled = true;
         } else {
@@ -246,10 +308,10 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
             }
         }
     }
-    if resp.middle_clicked() {
+    if resp.middle_clicked() && r.file.is_none() {
         app.cmds.push(Cmd::NewTab(Some(r.loc.clone())));
     }
-    if let (Some(payload), Location::Folder(dest)) = (resp.dnd_release_payload::<DragPayload>(), &r.loc) {
+    if let (Some(payload), Location::Folder(dest), None) = (resp.dnd_release_payload::<DragPayload>(), &r.loc, &r.file) {
         let copy = ui.input(|i| i.modifiers.command) || !crate::ui::content::same_volume(&payload.paths, dest);
         let copy = copy && !ui.input(|i| i.modifiers.shift);
         app.cmds.push(Cmd::Drop {
@@ -257,6 +319,10 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
             dest: dest.clone(),
             copy,
         });
+    }
+    if let Some(i) = r.fav {
+        favorite_menu(app, &resp, i, r.file.clone(), r.loc.clone());
+        return toggled;
     }
     let loc = r.loc.clone();
     let pinned = r.pinned;
@@ -303,4 +369,43 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
         }
     });
     toggled
+}
+
+fn favorite_menu(app: &mut App, resp: &egui::Response, i: usize, file: Option<PathBuf>, loc: Location) {
+    let n = app.s.favorites.len();
+    let path = app.s.favorites.get(i).map(|f| f.path.clone()).unwrap_or_default();
+    resp.context_menu(|ui| {
+        widgets::menu_frame(ui, 240.0);
+        if widgets::menu_item(ui, Some(icons::ICON_OPEN_IN_NEW), t("Open"), None, true).clicked() {
+            match &file {
+                Some(f) => app.cmds.push(Cmd::OpenPath(f.clone())),
+                None => app.cmds.push(Cmd::Navigate(loc.clone())),
+            }
+        }
+        if file.is_none() && widgets::menu_item(ui, Some(icons::ICON_TAB), t("Open in new tab"), None, true).clicked() {
+            app.cmds.push(Cmd::NewTab(Some(loc.clone())));
+        }
+        if file.is_some() && widgets::menu_item(ui, Some(icons::ICON_FOLDER_OPEN), t("Open file location"), None, true).clicked() {
+            app.cmds.push(Cmd::OpenLocation(path.clone()));
+        }
+        widgets::menu_separator(ui);
+        if widgets::menu_item(ui, Some(icons::ICON_PALETTE), t("Customize..."), None, true).clicked() {
+            app.dialog = Some(crate::app::Dialog::EditFavorite(i));
+        }
+        if widgets::menu_item(ui, Some(icons::ICON_ARROW_UPWARD), t("Move up"), None, i > 0).clicked() {
+            app.s.favorites.swap(i, i - 1);
+            app.mark_settings_dirty();
+        }
+        if widgets::menu_item(ui, Some(icons::ICON_ARROW_DOWNWARD), t("Move down"), None, i + 1 < n).clicked() {
+            app.s.favorites.swap(i, i + 1);
+            app.mark_settings_dirty();
+        }
+        widgets::menu_separator(ui);
+        if widgets::menu_item(ui, Some(icons::ICON_DELETE), t("Remove from favorites"), None, true).clicked() {
+            app.cmds.push(Cmd::RemoveFavorite(i));
+        }
+        if widgets::menu_item(ui, Some(icons::ICON_INFO), t("Properties"), None, true).clicked() {
+            app.cmds.push(Cmd::Properties(vec![path.clone()]));
+        }
+    });
 }
