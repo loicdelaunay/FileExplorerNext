@@ -89,6 +89,7 @@ impl eframe::App for Shell {
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             app.save_settings();
+            fs::ops::release_jobs_on_exit();
             db::flush();
         }
         if !app.first_frame_done {
@@ -106,12 +107,14 @@ impl eframe::App for Shell {
     #[cfg(feature = "glow")]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.app.save_settings();
+        fs::ops::release_jobs_on_exit();
         db::flush();
     }
 
     #[cfg(not(feature = "glow"))]
     fn on_exit(&mut self) {
         self.app.save_settings();
+        fs::ops::release_jobs_on_exit();
         db::flush();
     }
 

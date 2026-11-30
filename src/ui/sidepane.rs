@@ -41,6 +41,10 @@ fn preview(app: &mut App, ui: &mut Ui) {
         centered_message(ui, icons::ICON_PREVIEW, t("Select a file to preview."));
         return;
     };
+    if !app.s.preview_handlers {
+        centered_message(ui, icons::ICON_PREVIEW, t("Preview handlers are turned off in Options."));
+        return;
+    }
     let area = ui.max_rect();
     if let Some(tex) = app.preview.tex.clone() {
         let size = tex.size_vec2();

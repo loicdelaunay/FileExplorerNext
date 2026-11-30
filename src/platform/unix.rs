@@ -216,3 +216,12 @@ pub fn background_thread_priority() {
 pub fn explorer_pinned_items() -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     Err(crate::i18n::t("Only available on Windows").to_string())
 }
+
+/// The Windows copy engine does not exist elsewhere.
+pub fn has_shell_transfer() -> bool {
+    false
+}
+
+pub fn shell_transfer(_srcs: &[PathBuf], _dest: &Path, _is_move: bool) -> Result<(), String> {
+    Err(crate::i18n::t("Only available on Windows").to_string())
+}

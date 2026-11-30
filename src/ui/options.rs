@@ -1,0 +1,441 @@
+//! Options dialog, organized in tabs like Windows "Folder Options"
+//! (General / View / Search) plus Navigation, Copy, Appearance and Advanced.
+//! Changes apply live; "Restore defaults" resets the current tab and
+//! "Revert" restores the settings as they were when the dialog opened.
+
+use crate::app::{App, Cmd};
+use crate::i18n::{t, Lang};
+use crate::model::ViewMode;
+use crate::settings::{Accent, CopyEngine, OptCat, StartPage, ThemePref, ACCENTS};
+use crate::ui::icons::{self, Icon};
+use crate::ui::{theme, widgets};
+use crate::util;
+use egui::{pos2, vec2, Color32, Sense, Stroke, Ui};
+
+/// Tab names whose usual translation would be a verb ("Afficher", "Copier").
+fn fr_or(en: &'static str, fr: &'static str) -> &'static str {
+    if crate::i18n::lang() == Lang::Fr {
+        fr
+    } else {
+        en
+    }
+}
+
+fn cat_label(c: OptCat) -> (&'static str, Icon) {
+    match c {
+        OptCat::General => (t("General"), icons::ICON_TUNE),
+        OptCat::View => (fr_or("View", "Affichage"), icons::ICON_VISIBILITY),
+        OptCat::Navigation => (t("Navigation"), icons::ICON_VIEW_SIDEBAR),
+        OptCat::Search => (fr_or("Search", "Recherche"), icons::ICON_SEARCH),
+        OptCat::Copy => (fr_or("Copy", "Copie"), icons::ICON_FILE_COPY),
+        OptCat::Appearance => (t("Appearance"), icons::ICON_PALETTE),
+        OptCat::Advanced => (t("Advanced"), icons::ICON_SETTINGS),
+    }
+}
+
+/// Material radio button row.
+fn radio(ui: &mut Ui, selected: bool, label: &str, enabled: bool) -> bool {
+    let p = widgets::pal();
+    let w = ui.available_width();
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled && resp.hovered() {
+        ui.painter().rect_filled(r, 8, p.hover());
+    }
+    let c = pos2(r.min.x + 16.0, r.center().y);
+    let col = if !enabled { p.on_surface.gamma_multiply(0.38) } else if selected { p.primary } else { p.on_surface_variant };
+    ui.painter().circle_stroke(c, 8.0, Stroke::new(2.0, col));
+    if selected {
+        ui.painter().circle_filled(c, 4.5, col);
+    }
+    let fg = if enabled { p.on_surface } else { p.on_surface.gamma_multiply(0.38) };
+    let g = widgets::elided(ui, label, theme::body(13.5), fg, w - 44.0, 2);
+    ui.painter().galley(pos2(r.min.x + 34.0, r.center().y - g.size().y / 2.0), g, fg);
+    enabled && resp.clicked()
+}
+
+/// Switch row; `invert` shows the opposite of the stored value (Windows
+/// wording such as "Hide extensions for known file types").
+fn switch(ui: &mut Ui, label: &str, value: &mut bool, invert: bool) {
+    let mut v = if invert { !*value } else { *value };
+    if widgets::switch_row(ui, label, &mut v) {
+        *value = if invert { !v } else { v };
+    }
+}
+
+fn group(ui: &mut Ui, title: &str) {
+    ui.add_space(8.0);
+    widgets::section_title(ui, title);
+    ui.add_space(2.0);
+}
+
+fn note(ui: &mut Ui, text: &str) {
+    let p = widgets::pal();
+    // Word wrap (paths use `path_note`).
+    let g = widgets::elided(ui, text, theme::body(12.0), p.on_surface_variant, ui.available_width(), 4);
+    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+    ui.painter().galley(r.min, g, p.on_surface_variant);
+}
+
+fn path_note(ui: &mut Ui, text: &str) {
+    let p = widgets::pal();
+    let g = widgets::wrapped(ui, text, theme::body(12.0), p.on_surface_variant, ui.available_width(), 4);
+    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+    ui.painter().galley(r.min, g, p.on_surface_variant);
+}
+
+fn segmented<T: PartialEq + Copy>(ui: &mut Ui, label: &str, value: &mut T, choices: &[(T, &str)]) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        ui.label(label);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for (v, l) in choices.iter().rev() {
+                let sel = *value == *v;
+                let variant = if sel { widgets::Variant::Tonal } else { widgets::Variant::Text };
+                if widgets::pill_button(ui, None, l, false, true, variant).clicked() {
+                    *value = *v;
+                }
+            }
+        });
+    });
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) -> bool {
+    let p = app.pal;
+    let mut close = false;
+    ui.set_width(780.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(icons::ICON_TUNE.codepoint).font(icons::font(icons::ICON_TUNE, 24.0)).color(p.primary));
+        ui.label(egui::RichText::new(t("Options")).font(theme::semibold(20.0)).color(p.on_surface));
+    });
+    ui.add_space(8.0);
+
+    // Tabs.
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    ui.painter().hline(bar.x_range(), bar.max.y - 0.5, Stroke::new(1.0, p.outline_variant));
+    let n = OptCat::ALL.len() as f32;
+    let tw = bar.width() / n;
+    for (i, c) in OptCat::ALL.iter().enumerate() {
+        let r = egui::Rect::from_min_size(pos2(bar.min.x + tw * i as f32, bar.min.y), vec2(tw, bar.height()));
+        let resp = ui.interact(r, egui::Id::unique(("opt-tab", i)), Sense::click());
+        let active = app.options_tab == *c;
+        if resp.hovered() {
+            ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), 8, p.hover());
+        }
+        let (label, icon) = cat_label(*c);
+        let fg = if active { p.primary } else { p.on_surface_variant };
+        icons::paint(ui.painter(), pos2(r.center().x, r.min.y + 13.0), icon, 18.0, fg);
+        let g = widgets::elided_centered(ui, label, if active { theme::semibold(12.0) } else { theme::body(12.0) }, fg, tw - 4.0, 1);
+        ui.painter().galley(pos2(widgets::center_x(&g, r.center().x), r.min.y + 24.0), g, fg);
+        if active {
+            let ind = egui::Rect::from_min_max(pos2(r.center().x - 24.0, r.max.y - 3.0), pos2(r.center().x + 24.0, r.max.y));
+            ui.painter().rect_filled(ind, 2, p.primary);
+        }
+        if resp.clicked() {
+            app.options_tab = *c;
+        }
+    }
+    ui.add_space(6.0);
+
+    let before = app.s.clone();
+    const BODY_H: f32 = 470.0;
+    // Same height for every tab, so the dialog doesn't jump when switching.
+    ui.allocate_ui(vec2(ui.available_width(), BODY_H), |ui| {
+        ui.set_min_height(BODY_H);
+        egui::ScrollArea::vertical()
+            .id_salt(("options-scroll", app.options_tab as u8))
+            .max_height(BODY_H)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width() - 14.0);
+                match app.options_tab {
+                    OptCat::General => general(app, ui),
+                    OptCat::View => view(app, ui),
+                    OptCat::Navigation => navigation(app, ui),
+                    OptCat::Search => search(app, ui),
+                    OptCat::Copy => copy(app, ui),
+                    OptCat::Appearance => appearance(app, ui),
+                    OptCat::Advanced => advanced(app, ui),
+                }
+                ui.add_space(8.0);
+            });
+    });
+    if app.s != before {
+        app.settings_changed(&before);
+    }
+
+    // Footer: defaults (current tab), revert (everything since opening), close.
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let can_default = app.options_tab != OptCat::Advanced;
+        let r = widgets::pill_button(ui, Some(icons::ICON_RESTART_ALT), t("Restore defaults"), false, can_default, widgets::Variant::Outlined)
+            .on_hover_text(t("Restores the default values of this tab"));
+        if r.clicked() {
+            let old = app.s.clone();
+            app.s.reset_category(app.options_tab);
+            app.settings_changed(&old);
+        }
+        let can_revert = app.options_snapshot.as_ref().is_some_and(|snap| *snap != app.s);
+        let r = widgets::pill_button(ui, Some(icons::ICON_UNDO), t("Revert"), false, can_revert, widgets::Variant::Outlined)
+            .on_hover_text(t("Cancels every change made since this window was opened"));
+        if r.clicked() {
+            if let Some(snap) = app.options_snapshot.clone() {
+                let old = std::mem::replace(&mut app.s, snap);
+                app.settings_changed(&old);
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::filled_button(ui, t("Close")).clicked() {
+                close = true;
+            }
+        });
+    });
+    !close
+}
+
+fn general(app: &mut App, ui: &mut Ui) {
+    let s = &mut app.s;
+    group(ui, t("Open File Explorer to"));
+    if radio(ui, s.start_page == StartPage::Home, t("Home"), true) {
+        s.start_page = StartPage::Home;
+    }
+    if radio(ui, s.start_page == StartPage::ThisPc, t("This PC"), true) {
+        s.start_page = StartPage::ThisPc;
+    }
+    group(ui, t("Browse folders"));
+    if radio(ui, !s.open_folders_new_window, t("Open each folder in the same window"), true) {
+        s.open_folders_new_window = false;
+    }
+    if radio(ui, s.open_folders_new_window, t("Open each folder in its own window"), true) {
+        s.open_folders_new_window = true;
+    }
+    group(ui, t("Click items as follows"));
+    if radio(ui, s.single_click, t("Single-click to open an item (point to select)"), true) {
+        s.single_click = true;
+    }
+    if radio(ui, !s.single_click, t("Double-click to open an item (single-click to select)"), true) {
+        s.single_click = false;
+    }
+    group(ui, t("Privacy"));
+    switch(ui, t("Show recently used files"), &mut s.show_recent, false);
+    ui.horizontal(|ui| {
+        ui.label(t("Clear File Explorer history"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::outlined_button(ui, t("Clear")).clicked() {
+                app.cmds.push(Cmd::ClearRecent);
+                app.toast(t("History cleared"));
+            }
+        });
+    });
+    let s = &mut app.s;
+    group(ui, t("Startup"));
+    switch(ui, t("Restore previous tabs at startup"), &mut s.restore_tabs, false);
+    group(ui, t("Delete"));
+    switch(ui, t("Display delete confirmation dialog"), &mut s.confirm_delete, false);
+    group(ui, t("Quick access"));
+    note(ui, t("Pinned folders go to Quick access, pinned files to the favorites bar."));
+    ui.add_space(4.0);
+    let r = widgets::pill_button(ui, Some(icons::ICON_PUSH_PIN), t("Import pinned items from Windows Explorer"), false, cfg!(windows), widgets::Variant::Outlined);
+    if r.clicked() {
+        app.cmds.push(Cmd::ImportExplorerPins);
+    }
+    if !cfg!(windows) {
+        r.on_disabled_hover_text(t("Only available on Windows"));
+    }
+}
+
+fn view(app: &mut App, ui: &mut Ui) {
+    let s = &mut app.s;
+    group(ui, t("Folder views"));
+    ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        ui.label(t("Default view for folders"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            egui::ComboBox::from_id_salt("default-view")
+                .selected_text(s.default_view.label())
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    for m in ViewMode::ALL {
+                        ui.selectable_value(&mut s.default_view, m, m.label());
+                    }
+                });
+        });
+    });
+    group(ui, t("Files and folders"));
+    switch(ui, t("Show hidden files, folders and drives"), &mut s.show_hidden, false);
+    switch(ui, t("Hide protected operating system files"), &mut s.show_protected_os, true);
+    switch(ui, t("Hide extensions for known file types"), &mut s.show_extensions, true);
+    switch(ui, t("Use check boxes to select items"), &mut s.checkboxes, false);
+    switch(ui, t("Decrease space between items (compact view)"), &mut s.compact, false);
+    switch(ui, t("Always show icons, never thumbnails"), &mut s.thumbnails, true);
+    switch(ui, t("Display file icon on thumbnails"), &mut s.file_icon_on_thumbs, false);
+    if cfg!(windows) {
+        switch(ui, t("Use system file icons"), &mut s.system_icons, false);
+    }
+    switch(ui, t("Display the full path in the title bar"), &mut s.full_path_in_title, false);
+    switch(ui, t("Show drive letters"), &mut s.show_drive_letters, false);
+    switch(ui, t("Hide empty drives"), &mut s.hide_empty_drives, false);
+    switch(ui, t("Show pop-up description for folder and desktop items"), &mut s.show_tooltips, false);
+    switch(ui, t("Show preview handlers in preview pane"), &mut s.preview_handlers, false);
+    switch(ui, t("Show status bar"), &mut s.show_status_bar, false);
+    switch(ui, t("Show encrypted or compressed NTFS files in color"), &mut s.color_compressed, false);
+    group(ui, t("When typing into list view"));
+    if radio(ui, !s.typing_selects, t("Automatically type into the Search Box"), true) {
+        s.typing_selects = false;
+    }
+    if radio(ui, s.typing_selects, t("Select the typed item in the view"), true) {
+        s.typing_selects = true;
+    }
+}
+
+fn navigation(app: &mut App, ui: &mut Ui) {
+    let s = &mut app.s;
+    group(ui, t("Navigation pane"));
+    switch(ui, t("Show the navigation pane"), &mut s.nav_pane, false);
+    switch(ui, t("Show favorites at the top"), &mut s.fav_bar, false);
+    switch(ui, t("Expand to open folder"), &mut s.expand_to_open_folder, false);
+    note(ui, t("Favorites are added with a right-click on a file or folder > Add to favorites."));
+}
+
+fn search(app: &mut App, ui: &mut Ui) {
+    let p = app.pal;
+    {
+        let s = &mut app.s;
+        group(ui, t("How to search"));
+        switch(ui, t("Don't use the index when searching for system files"), &mut s.search_use_index, true);
+        group(ui, t("When searching non-indexed locations"));
+        switch(ui, t("Include system directories"), &mut s.search_system_dirs, false);
+    }
+    group(ui, t("Search index"));
+    let st = crate::index::status();
+    let status = if let Some(r) = &st.crawling {
+        format!("{} {} · {}", t("Indexing"), r.display(), util::format_count(st.crawled as u64))
+    } else {
+        format!("{} · {} {}", t("Index ready"), util::format_count(st.total as u64), t("files indexed"))
+    };
+    ui.label(egui::RichText::new(status).color(p.on_surface_variant));
+    ui.add_space(4.0);
+    ui.label(t("Indexed locations"));
+    let mut remove = None;
+    for (i, r) in app.s.index_roots.iter().enumerate() {
+        ui.horizontal(|ui| {
+            icons::paint(ui.painter(), ui.cursor().min + vec2(10.0, 12.0), icons::filled(icons::ICON_FOLDER), 18.0, p.folder);
+            ui.add_space(24.0);
+            let g = widgets::elided(ui, &r.to_string_lossy(), theme::body(13.5), p.on_surface, ui.available_width() - 40.0, 1);
+            let (rr, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+            ui.painter().galley(rr.min, g, p.on_surface);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_button_sized(ui, icons::ICON_CLOSE, 28.0, 16.0, t("Remove"), true, false).clicked() {
+                    remove = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = remove {
+        app.s.index_roots.remove(i);
+    }
+    ui.horizontal(|ui| {
+        if let Some(cur) = app.tab().loc.path().map(|x| x.to_path_buf()) {
+            if widgets::outlined_button(ui, t("Add current folder")).clicked()
+                && !app.s.index_roots.iter().any(|r| util::paths_equal(r, &cur))
+            {
+                app.s.index_roots.push(cur);
+            }
+        }
+        if widgets::outlined_button(ui, t("Rebuild index")).clicked() {
+            crate::index::rebuild();
+        }
+    });
+}
+
+fn copy(app: &mut App, ui: &mut Ui) {
+    let win = crate::platform::has_shell_transfer();
+    let s = &mut app.s;
+    group(ui, t("Copy engine"));
+    if radio(ui, s.copy_engine == CopyEngine::Builtin, t("Built-in engine (pause, resume, verify, retry failed files)"), true) {
+        s.copy_engine = CopyEngine::Builtin;
+    }
+    if radio(ui, s.copy_engine == CopyEngine::Windows, t("Windows engine (same dialogs as File Explorer)"), win) {
+        s.copy_engine = CopyEngine::Windows;
+    }
+    if !win {
+        note(ui, t("The Windows engine is only available on Windows."));
+    }
+    let builtin = s.copy_engine == CopyEngine::Builtin;
+    group(ui, t("Built-in engine"));
+    ui.add_enabled_ui(builtin, |ui| {
+        switch(ui, t("Verify files after copying (CRC32)"), &mut s.copy_verify, false);
+        switch(ui, t("On error, skip the file and continue (retry at the end)"), &mut s.copy_skip_errors, false);
+        switch(ui, t("Queue transfers (one at a time)"), &mut s.copy_queue, false);
+        switch(ui, t("Keep modification dates"), &mut s.copy_keep_dates, false);
+        switch(ui, t("Resume interrupted transfers at next start"), &mut s.copy_resume, false);
+        segmented(
+            ui,
+            t("Buffer size"),
+            &mut s.copy_buffer_kb,
+            &[(1024, "1 Mo"), (4096, "4 Mo"), (16384, "16 Mo"), (65536, "64 Mo")],
+        );
+    });
+    note(ui, t("During a transfer: pause / resume, skip the current file, cancel, and see the list of files. Failed files can be retried at the end."));
+}
+
+fn appearance(app: &mut App, ui: &mut Ui) {
+    let p = app.pal;
+    let s = &mut app.s;
+    group(ui, t("Appearance"));
+    segmented(
+        ui,
+        t("Theme"),
+        &mut s.theme,
+        &[(ThemePref::System, t("System default")), (ThemePref::Light, t("Light")), (ThemePref::Dark, t("Dark"))],
+    );
+    ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        ui.label(t("Accent color"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for &(r, g, b) in ACCENTS.iter().rev() {
+                let sel = s.accent == Accent::Rgb(r, g, b);
+                let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                ui.painter().circle_filled(rect.center(), 12.0, Color32::from_rgb(r, g, b));
+                if sel {
+                    ui.painter().circle_stroke(rect.center(), 12.5, Stroke::new(2.5, p.on_surface));
+                }
+                if resp.clicked() {
+                    s.accent = Accent::Rgb(r, g, b);
+                }
+            }
+            if cfg!(windows) {
+                let sel = s.accent == Accent::System;
+                let v = if sel { widgets::Variant::Tonal } else { widgets::Variant::Text };
+                if widgets::pill_button(ui, Some(icons::ICON_PALETTE), "Windows", false, true, v).clicked() {
+                    s.accent = Accent::System;
+                }
+            }
+        });
+    });
+    segmented(
+        ui,
+        t("Language"),
+        &mut s.lang,
+        &[(None, t("Automatic")), (Some(Lang::En), "English"), (Some(Lang::Fr), "Français")],
+    );
+    segmented(ui, t("UI scale"), &mut s.ui_scale, &[(0.9, "90%"), (1.0, "100%"), (1.1, "110%"), (1.25, "125%")]);
+}
+
+fn advanced(app: &mut App, ui: &mut Ui) {
+    let p = app.pal;
+    group(ui, t("Database"));
+    let db_path = crate::db::path().map(|p| p.display().to_string()).unwrap_or_default();
+    path_note(ui, &format!("{} ({})", db_path, util::format_size(crate::db::db_file_size())));
+    group(ui, t("Cache"));
+    ui.label(egui::RichText::new(format!("{} {}", util::format_count(app.thumb_count.max(0) as u64), t("thumbnails cached"))).color(p.on_surface_variant));
+    ui.add_space(4.0);
+    if widgets::outlined_button(ui, t("Clear thumbnail cache")).clicked() {
+        crate::db::send(crate::db::DbCmd::ClearThumbs);
+        crate::thumbs::clear_memory();
+        app.thumb_count = 0;
+    }
+    group(ui, t("About"));
+    note(ui, &format!("File Explorer Next {}", env!("CARGO_PKG_VERSION")));
+}

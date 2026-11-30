@@ -140,70 +140,73 @@ pub fn home(app: &mut App, ui: &mut Ui) {
             ui.add_space(14.0);
         }
 
-        let id_rec = Id::unique("home-recent-open");
-        let mut open_rec = ui.data_mut(|d| *d.get_temp_mut_or(id_rec, true));
-        section_header(ui, t("Recent"), &mut open_rec);
-        ui.data_mut(|d| d.insert_temp(id_rec, open_rec));
-        if open_rec {
-            ui.add_space(4.0);
-            let recent: Vec<(String, i64)> = app.recent.iter().map(|r| (r.path.clone(), r.ts)).collect();
-            if recent.is_empty() {
-                ui.label(egui::RichText::new(t("Files you've opened recently will show up here.")).color(p.on_surface_variant));
-            }
-            // Header row
-            if !recent.is_empty() {
-                let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-                let w = hr.width();
-                ui.painter().text(pos2(hr.min.x + 44.0, hr.center().y), Align2::LEFT_CENTER, t("Name"), theme::body(12.5), p.on_surface_variant);
-                ui.painter().text(pos2(hr.min.x + w * 0.45, hr.center().y), Align2::LEFT_CENTER, t("Date modified"), theme::body(12.5), p.on_surface_variant);
-                ui.painter().text(pos2(hr.min.x + w * 0.65, hr.center().y), Align2::LEFT_CENTER, t("Location"), theme::body(12.5), p.on_surface_variant);
-                ui.painter().hline(hr.x_range(), hr.max.y, Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6)));
-            }
-            for (path_s, ts) in recent {
-                let path = PathBuf::from(&path_s);
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, 8, p.hover());
+        // Folder option "Show recently used files".
+        if app.s.show_recent {
+            let id_rec = Id::unique("home-recent-open");
+            let mut open_rec = ui.data_mut(|d| *d.get_temp_mut_or(id_rec, true));
+            section_header(ui, t("Recent"), &mut open_rec);
+            ui.data_mut(|d| d.insert_temp(id_rec, open_rec));
+            if open_rec {
+                ui.add_space(4.0);
+                let recent: Vec<(String, i64)> = app.recent.iter().map(|r| (r.path.clone(), r.ts)).collect();
+                if recent.is_empty() {
+                    ui.label(egui::RichText::new(t("Files you've opened recently will show up here.")).color(p.on_surface_variant));
                 }
-                let entry = FileEntry {
-                    name: util::file_name_of(&path).into_boxed_str(),
-                    ext: util::ext_of(&path_s).into_boxed_str(),
-                    path: path.clone(),
-                    is_dir: false,
-                    size: 0,
-                    modified: ts,
-                    created: ts,
-                    attrs: 0,
-                    extra: None,
-                };
-                let ir = Rect::from_center_size(pos2(r.min.x + 22.0, r.center().y), vec2(20.0, 20.0));
-                icons::paint_entry_icon(ui.painter(), ir, &entry, &p, 1.0);
-                let w = r.width();
-                let g = widgets::elided(ui, &entry.name, theme::body(13.0), p.on_surface, w * 0.45 - 54.0, 1);
-                ui.painter().galley(pos2(r.min.x + 44.0, r.center().y - g.size().y / 2.0), g, p.on_surface);
-                ui.painter().text(pos2(r.min.x + w * 0.45, r.center().y), Align2::LEFT_CENTER, util::format_date(ts), theme::body(12.5), p.on_surface_variant);
-                let loc = path.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-                let g = widgets::elided(ui, &loc, theme::body(12.5), p.on_surface_variant, w * 0.35 - 10.0, 1);
-                ui.painter().galley(pos2(r.min.x + w * 0.65, r.center().y - g.size().y / 2.0), g, p.on_surface_variant);
-                if resp.double_clicked() {
-                    app.cmds.push(Cmd::OpenPath(path.clone()));
+                // Header row
+                if !recent.is_empty() {
+                    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                    let w = hr.width();
+                    ui.painter().text(pos2(hr.min.x + 44.0, hr.center().y), Align2::LEFT_CENTER, t("Name"), theme::body(12.5), p.on_surface_variant);
+                    ui.painter().text(pos2(hr.min.x + w * 0.45, hr.center().y), Align2::LEFT_CENTER, t("Date modified"), theme::body(12.5), p.on_surface_variant);
+                    ui.painter().text(pos2(hr.min.x + w * 0.65, hr.center().y), Align2::LEFT_CENTER, t("Location"), theme::body(12.5), p.on_surface_variant);
+                    ui.painter().hline(hr.x_range(), hr.max.y, Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6)));
                 }
-                resp.context_menu(|ui| {
-                    widgets::menu_frame(ui, 240.0);
-                    if widgets::menu_item(ui, Some(icons::ICON_OPEN_IN_NEW), t("Open"), None, true).clicked() {
+                for (path_s, ts) in recent {
+                    let path = PathBuf::from(&path_s);
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 8, p.hover());
+                    }
+                    let entry = FileEntry {
+                        name: util::file_name_of(&path).into_boxed_str(),
+                        ext: util::ext_of(&path_s).into_boxed_str(),
+                        path: path.clone(),
+                        is_dir: false,
+                        size: 0,
+                        modified: ts,
+                        created: ts,
+                        attrs: 0,
+                        extra: None,
+                    };
+                    let ir = Rect::from_center_size(pos2(r.min.x + 22.0, r.center().y), vec2(20.0, 20.0));
+                    icons::paint_entry_icon(ui.painter(), ir, &entry, &p, 1.0);
+                    let w = r.width();
+                    let g = widgets::elided(ui, &entry.name, theme::body(13.0), p.on_surface, w * 0.45 - 54.0, 1);
+                    ui.painter().galley(pos2(r.min.x + 44.0, r.center().y - g.size().y / 2.0), g, p.on_surface);
+                    ui.painter().text(pos2(r.min.x + w * 0.45, r.center().y), Align2::LEFT_CENTER, util::format_date(ts), theme::body(12.5), p.on_surface_variant);
+                    let loc = path.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                    let g = widgets::elided(ui, &loc, theme::body(12.5), p.on_surface_variant, w * 0.35 - 10.0, 1);
+                    ui.painter().galley(pos2(r.min.x + w * 0.65, r.center().y - g.size().y / 2.0), g, p.on_surface_variant);
+                    if resp.double_clicked() {
                         app.cmds.push(Cmd::OpenPath(path.clone()));
                     }
-                    if widgets::menu_item(ui, Some(icons::ICON_FOLDER_OPEN), t("Open file location"), None, true).clicked() {
-                        app.cmds.push(Cmd::OpenLocation(path.clone()));
-                    }
-                    widgets::menu_separator(ui);
-                    if widgets::menu_item(ui, Some(icons::ICON_HISTORY), t("Remove from Recent"), None, true).clicked() {
-                        app.cmds.push(Cmd::RemoveRecent(path_s.clone()));
-                    }
-                    if widgets::menu_item(ui, Some(icons::ICON_DELETE_SWEEP), t("Clear recent files"), None, true).clicked() {
-                        app.cmds.push(Cmd::ClearRecent);
-                    }
-                });
+                    resp.context_menu(|ui| {
+                        widgets::menu_frame(ui, 240.0);
+                        if widgets::menu_item(ui, Some(icons::ICON_OPEN_IN_NEW), t("Open"), None, true).clicked() {
+                            app.cmds.push(Cmd::OpenPath(path.clone()));
+                        }
+                        if widgets::menu_item(ui, Some(icons::ICON_FOLDER_OPEN), t("Open file location"), None, true).clicked() {
+                            app.cmds.push(Cmd::OpenLocation(path.clone()));
+                        }
+                        widgets::menu_separator(ui);
+                        if widgets::menu_item(ui, Some(icons::ICON_HISTORY), t("Remove from Recent"), None, true).clicked() {
+                            app.cmds.push(Cmd::RemoveRecent(path_s.clone()));
+                        }
+                        if widgets::menu_item(ui, Some(icons::ICON_DELETE_SWEEP), t("Clear recent files"), None, true).clicked() {
+                            app.cmds.push(Cmd::ClearRecent);
+                        }
+                    });
+                }
             }
         }
         ui.add_space(20.0);
@@ -235,7 +238,7 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
         ui.data_mut(|d| d.insert_temp(id_d, open_d));
         if open_d {
             ui.add_space(4.0);
-            let drives = app.drives.clone();
+            let drives = app.visible_drives();
             card_grid(ui, drives.len(), 300.0, 78.0, |ui, i, rect| {
                 let d = &drives[i];
                 let resp = ui.interact(rect, Id::unique(("drive", &d.path)), Sense::click());

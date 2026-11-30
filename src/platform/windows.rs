@@ -71,6 +71,12 @@ pub fn attributes(_name: &str, md: &Metadata) -> u32 {
     if a & (0x1000 | 0x4_0000 | 0x40_0000) != 0 {
         r |= ATTR_OFFLINE;
     }
+    if a & 0x800 != 0 {
+        r |= crate::model::ATTR_COMPRESSED;
+    }
+    if a & 0x4000 != 0 {
+        r |= crate::model::ATTR_ENCRYPTED;
+    }
     r
 }
 
@@ -678,5 +684,47 @@ pub fn explorer_pinned_items() -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
             }
         }
         Ok((folders, files))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Windows copy engine (IFileOperation: same dialogs/progress as Explorer)
+
+pub fn has_shell_transfer() -> bool {
+    true
+}
+
+pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, is_move: bool) -> Result<(), String> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    use windows::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem, FILEOPERATION_FLAGS,
+        FOFX_ADDUNDORECORD, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR,
+    };
+    init_com_for_thread();
+    unsafe {
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL).map_err(|e| e.message().to_string())?;
+        op.SetOperationFlags(FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0 | FOFX_ADDUNDORECORD.0))
+            .map_err(|e| e.message().to_string())?;
+        let hwnd = MAIN_HWND.load(Ordering::Relaxed);
+        if hwnd != 0 {
+            let _ = op.SetOwnerWindow(HWND(hwnd as *mut core::ffi::c_void));
+        }
+        let dst: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(dest.as_os_str()), None)
+            .map_err(|e| e.message().to_string())?;
+        for s in srcs {
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(s.as_os_str()), None)
+                .map_err(|e| format!("{}: {}", s.display(), e.message()))?;
+            let r = if is_move {
+                op.MoveItem(&item, &dst, PCWSTR::null(), None::<&IFileOperationProgressSink>)
+            } else {
+                op.CopyItem(&item, &dst, PCWSTR::null(), None::<&IFileOperationProgressSink>)
+            };
+            r.map_err(|e| e.message().to_string())?;
+        }
+        op.PerformOperations().map_err(|e| e.message().to_string())?;
+        if op.GetAnyOperationsAborted().map(|b| b.as_bool()).unwrap_or(false) {
+            return Err(crate::i18n::t("The operation was cancelled.").to_string());
+        }
+        Ok(())
     }
 }

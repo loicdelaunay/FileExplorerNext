@@ -113,7 +113,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 app.tree.this_pc_expanded = !open;
             }
             if app.tree.this_pc_expanded {
-                let drives = app.drives.clone();
+                let drives = app.visible_drives();
                 for d in drives {
                     let name = d.display_name();
                     let expanded = app.tree.expanded.contains(&d.path);
@@ -248,6 +248,10 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let row_rect = rect.shrink2(vec2(8.0, 0.0));
     let current = r.file.is_none() && app.tab().loc.search_root() == &r.loc;
+    if current && app.tree.reveal && r.depth > 0 {
+        app.tree.reveal = false;
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+    }
     let drag = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx());
     let is_drop = drag && resp.contains_pointer() && r.file.is_none() && matches!(r.loc, Location::Folder(_));
     let painter = ui.painter();

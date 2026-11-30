@@ -8,6 +8,7 @@ pub mod fonts;
 pub mod icons;
 pub mod menus;
 pub mod navpane;
+pub mod options;
 pub mod pages;
 pub mod palette;
 pub mod sidepane;
@@ -40,12 +41,14 @@ pub fn root(app: &mut App, ui: &mut Ui) {
         .show_separator_line(false)
         .resizable(false)
         .show(ui, |ui| toolbar::command_bar(app, ui));
-    Panel::bottom("status")
-        .exact_size(statusbar::HEIGHT)
-        .frame(Frame::NONE)
-        .show_separator_line(false)
-        .resizable(false)
-        .show(ui, |ui| statusbar::show(app, ui));
+    if app.s.show_status_bar {
+        Panel::bottom("status")
+            .exact_size(statusbar::HEIGHT)
+            .frame(Frame::NONE)
+            .show_separator_line(false)
+            .resizable(false)
+            .show(ui, |ui| statusbar::show(app, ui));
+    }
     if app.s.nav_pane {
         let r = Panel::left("nav")
             .resizable(true)

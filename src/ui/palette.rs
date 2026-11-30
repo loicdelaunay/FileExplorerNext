@@ -261,7 +261,7 @@ fn rebuild(app: &mut App) {
             .collect();
         cmds.sort_by_key(|c| std::cmp::Reverse(c.0));
         local.extend(cmds.into_iter().map(|(_, i)| i));
-    } else if q.is_empty() {
+    } else if q.is_empty() && app.s.show_recent {
         for r in app.recent.iter().take(8) {
             let path = PathBuf::from(&r.path);
             let e = FileEntry {

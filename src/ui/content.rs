@@ -31,6 +31,9 @@ struct Opts {
     system_icons: bool,
     single_click: bool,
     kb_focus: bool,
+    file_icon_on_thumbs: bool,
+    tooltips: bool,
+    color_compressed: bool,
 }
 
 fn opts(app: &App) -> Opts {
@@ -42,6 +45,27 @@ fn opts(app: &App) -> Opts {
         system_icons: app.s.system_icons,
         single_click: app.s.single_click,
         kb_focus: app.kb_focus_visible,
+        file_icon_on_thumbs: app.s.file_icon_on_thumbs,
+        tooltips: app.s.show_tooltips,
+        color_compressed: app.s.color_compressed,
+    }
+}
+
+/// Name color: NTFS compressed files in blue and encrypted ones in green
+/// when "Show encrypted or compressed NTFS files in color" is on.
+fn name_fg(o: &Opts, e: &FileEntry, sel: bool, p: &Palette) -> Color32 {
+    if o.color_compressed {
+        if e.attrs & crate::model::ATTR_ENCRYPTED != 0 {
+            return Color32::from_rgb(0x1E, 0x9E, 0x3E);
+        }
+        if e.attrs & crate::model::ATTR_COMPRESSED != 0 {
+            return Color32::from_rgb(0x1A, 0x73, 0xE8);
+        }
+    }
+    if sel {
+        p.on_secondary_container
+    } else {
+        p.on_surface
     }
 }
 
@@ -204,7 +228,7 @@ fn thumb_for(o: &Opts, e: &FileEntry, big: bool) -> Option<TextureHandle> {
 }
 
 /// Paints a texture fitted (aspect preserved) into `area`, bottom-centered.
-fn paint_thumb(ui: &Ui, area: Rect, tex: &TextureHandle, alpha: f32, p: &Palette, frame: bool) {
+fn paint_thumb(ui: &Ui, area: Rect, tex: &TextureHandle, alpha: f32, p: &Palette, frame: bool) -> Rect {
     let size = tex.size_vec2();
     let scale = (area.width() / size.x).min(area.height() / size.y);
     let draw = size * scale;
@@ -221,6 +245,15 @@ fn paint_thumb(ui: &Ui, area: Rect, tex: &TextureHandle, alpha: f32, p: &Palette
     if frame {
         ui.painter().rect_stroke(r, 6, Stroke::new(1.0, p.outline_variant.gamma_multiply(0.7 * alpha)), StrokeKind::Outside);
     }
+    r
+}
+
+/// "Display file icon on thumbnails": small type icon at the bottom-right.
+fn paint_icon_badge(ui: &Ui, thumb: Rect, e: &FileEntry, p: &Palette, alpha: f32) {
+    let s = (thumb.width().min(thumb.height()) * 0.32).clamp(14.0, 28.0);
+    let r = Rect::from_min_size(thumb.max - vec2(s + 2.0, s + 2.0), vec2(s, s));
+    ui.painter().rect_filled(r.expand(2.0), 4, p.card.gamma_multiply(0.92 * alpha));
+    icons::paint_entry_icon(ui.painter(), r, e, p, alpha);
 }
 
 fn item_alpha(app_cut: &HashSet<PathBuf>, e: &FileEntry) -> f32 {
@@ -287,6 +320,9 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         let e = &app.tabs[ti].entries[idx as usize];
         (e.is_dir, e.path.clone())
     };
+    if o.single_click && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if resp.clicked() {
         if app.tabs[ti].rename.as_ref().is_some_and(|r| r.idx != idx) {
             app.cmds.push(Cmd::CommitRename);
@@ -658,7 +694,7 @@ fn details(app: &mut App, ui: &mut Ui) {
                 }
                 x += chk_w;
             }
-            let fg = if sel { p.on_secondary_container } else { p.on_surface };
+            let fg = name_fg(&o, e, sel, &p);
             let fg2 = p.on_surface_variant;
             for col in &cols {
                 let w = col.width(&app.s.columns);
@@ -666,7 +702,9 @@ fn details(app: &mut App, ui: &mut Ui) {
                 if *col == Col::Name {
                     let icon_r = Rect::from_center_size(pos2(x + 12.0, r.center().y), vec2(18.0, 18.0));
                     match thumb_for(&o, e, false) {
-                        Some(tex) => paint_thumb(ui, icon_r, &tex, alpha, &p, false),
+                        Some(tex) => {
+                            paint_thumb(ui, icon_r, &tex, alpha, &p, false);
+                        }
                         None => icons::paint_entry_icon(ui.painter(), icon_r, e, &p, alpha),
                     }
                     let name_x = x + 30.0;
@@ -865,13 +903,15 @@ fn list(app: &mut App, ui: &mut Ui) {
                 }
                 let icon_r = Rect::from_center_size(pos2(x + 10.0, r.center().y), vec2(18.0, 18.0));
                 match thumb_for(&o, e, false) {
-                    Some(tex) => paint_thumb(ui, icon_r, &tex, alpha, &p, false),
+                    Some(tex) => {
+                        paint_thumb(ui, icon_r, &tex, alpha, &p, false);
+                    }
                     None => icons::paint_entry_icon(ui.painter(), icon_r, e, &p, alpha),
                 }
                 if app.tabs[ti].rename.as_ref().is_some_and(|rn| rn.idx == idx) {
                     rename_rect = Some(Rect::from_min_max(pos2(x + 24.0, r.min.y + 2.0), pos2(r.max.x - 2.0, r.max.y - 2.0)));
                 } else {
-                    let fg = if sel { p.on_secondary_container } else { p.on_surface };
+                    let fg = name_fg(&o, e, sel, &p);
                     let g = widgets::elided(ui, e.display_name(o.show_ext), theme::body(13.0), fg.gamma_multiply(alpha), r.max.x - x - 34.0, 1);
                     ui.painter().galley(pos2(x + 26.0, r.center().y - g.size().y / 2.0), g, fg);
                 }
@@ -972,14 +1012,19 @@ fn grid(app: &mut App, ui: &mut Ui) {
                 let hovered = resp.hovered();
                 paint_item_bg(ui, r, sel, hovered, focus, drop, &p, if flow == Flow::Vertical { 10 } else { 8 });
                 let alpha = item_alpha(&cut, e);
-                let fg = if sel { p.on_secondary_container } else { p.on_surface };
+                let fg = name_fg(&o, e, sel, &p);
                 let renaming = app.tabs[ti].rename.as_ref().is_some_and(|rn| rn.idx == idx);
                 let big = icon >= 40.0;
                 match flow {
                     Flow::Vertical => {
                         let ir = Rect::from_min_size(pos2(r.center().x - icon / 2.0, r.min.y + 8.0), vec2(icon, icon));
                         match thumb_for(&o, e, big) {
-                            Some(tex) => paint_thumb(ui, ir, &tex, alpha, &p, matches!(e.kind(), FileKind::Image | FileKind::RawImage | FileKind::Video | FileKind::Pdf)),
+                            Some(tex) => {
+                                let tr = paint_thumb(ui, ir, &tex, alpha, &p, matches!(e.kind(), FileKind::Image | FileKind::RawImage | FileKind::Video | FileKind::Pdf));
+                                if o.file_icon_on_thumbs && big && !e.is_dir {
+                                    paint_icon_badge(ui, tr, e, &p, alpha);
+                                }
+                            }
                             None => icons::paint_entry_icon(ui.painter(), ir.shrink(icon * 0.04), e, &p, alpha),
                         }
                         let text_top = ir.max.y + 6.0;
@@ -1010,7 +1055,9 @@ fn grid(app: &mut App, ui: &mut Ui) {
                         }
                         let ir = Rect::from_min_size(pos2(x, r.center().y - icon / 2.0), vec2(icon, icon));
                         match thumb_for(&o, e, big) {
-                            Some(tex) => paint_thumb(ui, ir, &tex, alpha, &p, big),
+                            Some(tex) => {
+                                paint_thumb(ui, ir, &tex, alpha, &p, big);
+                            }
                             None => icons::paint_entry_icon(ui.painter(), ir, e, &p, alpha),
                         }
                         let tx = ir.max.x + 10.0;
@@ -1073,7 +1120,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
                         }
                     }
                 }
-                let resp = if resp.hovered() && !egui::DragAndDrop::has_any_payload(ui.ctx()) {
+                let resp = if o.tooltips && resp.hovered() && !egui::DragAndDrop::has_any_payload(ui.ctx()) {
                     resp.on_hover_text(item_tooltip(e))
                 } else {
                     resp

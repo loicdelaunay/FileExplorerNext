@@ -54,8 +54,10 @@ pub fn show(app: &mut App, ctx: &egui::Context, card: Rect) {
                             resp.request_focus();
                             if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
                                 let n = text.chars().count();
+                                let from = if tab.find_caret_end { n } else { 0 };
+                                tab.find_caret_end = false;
                                 st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(from),
                                     egui::text::CCursor::new(n),
                                 )));
                                 st.store(ui.ctx(), id);

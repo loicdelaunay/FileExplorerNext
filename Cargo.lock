@@ -1203,6 +1203,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "chrono",
+ "crc32fast",
  "crossbeam-channel",
  "dirs",
  "eframe",

@@ -79,6 +79,8 @@ pub struct Tab {
     /// Ctrl+F find bar: `Some` while open; filters the current view.
     pub find: Option<String>,
     pub find_focus: bool,
+    /// Put the caret at the end instead of selecting all when focusing.
+    pub find_caret_end: bool,
 }
 
 impl Tab {
@@ -123,6 +125,7 @@ impl Tab {
             show_hidden: false,
             find: None,
             find_focus: false,
+            find_caret_end: false,
         }
     }
 
@@ -192,10 +195,12 @@ impl Tab {
             .filter(|q| !q.is_empty())
             .map(crate::search::Matcher::parse)
             .filter(|m| !m.is_empty());
+        let show_protected = crate::model::show_protected_os();
         let mut v: Vec<u32> = (0..entries.len() as u32)
             .filter(|&i| {
                 let e = &entries[i as usize];
                 (show_hidden || !e.is_hidden())
+                    && (show_protected || !e.is_protected())
                     && finder.as_ref().is_none_or(|m| m.matches(&e.name.to_lowercase(), e.is_dir))
             })
             .collect();

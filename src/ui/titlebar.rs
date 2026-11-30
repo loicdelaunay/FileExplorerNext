@@ -116,7 +116,11 @@ fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect) {
     }
     let (icon, color) = location_icon(&app.tabs[i].loc);
     icons::paint(painter, pos2(r.min.x + 20.0, r.center().y), icon, 17.0, color.unwrap_or(p.on_surface_variant));
-    let title = app.tabs[i].title();
+    let title = match app.tabs[i].loc.path() {
+        // Folder option "Display the full path in the title bar".
+        Some(path) if app.s.full_path_in_title => path.to_string_lossy().into_owned(),
+        _ => app.tabs[i].title(),
+    };
     let show_close = active || resp.hovered() || r.width() > 120.0;
     let text_w = r.width() - 36.0 - if show_close { 30.0 } else { 6.0 };
     let galley = widgets::elided(ui, &title, theme::body(12.5), p.on_surface, text_w, 1);

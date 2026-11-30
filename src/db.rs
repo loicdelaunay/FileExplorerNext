@@ -50,6 +50,16 @@ pub enum DbCmd {
     },
     DeleteIndex(String),
     ClearThumbs,
+    PutJob {
+        id: i64,
+        is_move: bool,
+        srcs: Vec<String>,
+        dest: String,
+    },
+    DeleteJob(i64),
+    /// Heartbeat of a running transfer (so another window doesn't offer to resume it).
+    TouchJob(i64),
+    ReleaseJob(i64),
     Flush(Sender<()>),
 }
 
@@ -122,7 +132,9 @@ fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS pins(path TEXT PRIMARY KEY, pos INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS recent(path TEXT PRIMARY KEY, ts INTEGER NOT NULL, is_dir INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS index_snapshots(
-            root TEXT PRIMARY KEY, scanned INTEGER NOT NULL, count INTEGER NOT NULL, data BLOB NOT NULL);",
+            root TEXT PRIMARY KEY, scanned INTEGER NOT NULL, count INTEGER NOT NULL, data BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS jobs(
+            id INTEGER PRIMARY KEY, is_move INTEGER NOT NULL, srcs TEXT NOT NULL, dest TEXT NOT NULL, beat INTEGER NOT NULL);",
     )?;
     // Probe writability (read-only media, Program Files, ...).
     conn.execute(
@@ -194,6 +206,13 @@ fn writer_loop(mut conn: Connection, rx: Receiver<DbCmd>) {
                     tx.execute("DELETE FROM index_snapshots WHERE root=?1", params![root])
                 }
                 DbCmd::ClearThumbs => tx.execute("DELETE FROM thumbs", []),
+                DbCmd::PutJob { id, is_move, srcs, dest } => tx.execute(
+                    "INSERT OR REPLACE INTO jobs(id, is_move, srcs, dest, beat) VALUES(?1,?2,?3,?4,?5)",
+                    params![id, is_move as i64, serde_json::to_string(&srcs).unwrap_or_default(), dest, crate::util::now_unix()],
+                ),
+                DbCmd::DeleteJob(id) => tx.execute("DELETE FROM jobs WHERE id=?1", params![id]),
+                DbCmd::ReleaseJob(id) => tx.execute("UPDATE jobs SET beat=0 WHERE id=?1", params![id]),
+                DbCmd::TouchJob(id) => tx.execute("UPDATE jobs SET beat=?2 WHERE id=?1", params![id, crate::util::now_unix()]),
                 DbCmd::Flush(done) => {
                     flushes.push(done);
                     Ok(0)
@@ -397,4 +416,32 @@ pub fn db_file_size() -> u64 {
         .and_then(|p| std::fs::metadata(p).ok())
         .map(|m| m.len())
         .unwrap_or(0)
+}
+
+/// A persisted file transfer (for resuming after a restart).
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub id: i64,
+    pub is_move: bool,
+    pub srcs: Vec<std::path::PathBuf>,
+    pub dest: std::path::PathBuf,
+}
+
+pub fn get_jobs() -> Vec<Job> {
+    with_reader(|c| {
+        // Jobs still beating belong to a running instance (another window).
+        let mut st = c.prepare("SELECT id, is_move, srcs, dest FROM jobs WHERE beat < ?1 ORDER BY id")?;
+        let rows = st.query_map(params![crate::util::now_unix() - 20], |r| {
+            let srcs: String = r.get(2)?;
+            let srcs: Vec<String> = serde_json::from_str(&srcs).unwrap_or_default();
+            Ok(Job {
+                id: r.get(0)?,
+                is_move: r.get::<_, i64>(1)? != 0,
+                srcs: srcs.into_iter().map(std::path::PathBuf::from).collect(),
+                dest: std::path::PathBuf::from(r.get::<_, String>(3)?),
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect::<Vec<_>>())
+    })
+    .unwrap_or_default()
 }

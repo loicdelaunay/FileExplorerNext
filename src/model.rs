@@ -14,6 +14,23 @@ pub const ATTR_LINK: u32 = 8;
 pub const ATTR_OFFLINE: u32 = 16;
 /// Member of an archive (virtual path, read-only).
 pub const ATTR_VIRTUAL: u32 = 32;
+/// NTFS compressed / encrypted (shown in color when the option is on).
+pub const ATTR_COMPRESSED: u32 = 64;
+pub const ATTR_ENCRYPTED: u32 = 128;
+
+static SHOW_DRIVE_LETTERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static SHOW_PROTECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Display options read from places that have no access to the settings.
+pub fn set_display_flags(drive_letters: bool, protected_os: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    SHOW_DRIVE_LETTERS.store(drive_letters, Relaxed);
+    SHOW_PROTECTED.store(protected_os, Relaxed);
+}
+
+pub fn show_protected_os() -> bool {
+    SHOW_PROTECTED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// One file system item as displayed in a view.
 #[derive(Clone, Debug)]
@@ -110,6 +127,12 @@ impl FileEntry {
     #[inline]
     pub fn is_system(&self) -> bool {
         self.attrs & ATTR_SYSTEM != 0
+    }
+
+    /// Protected operating system file (hidden + system), like Explorer.
+    #[inline]
+    pub fn is_protected(&self) -> bool {
+        self.attrs & (ATTR_HIDDEN | ATTR_SYSTEM) == (ATTR_HIDDEN | ATTR_SYSTEM)
     }
 
     pub fn kind(&self) -> FileKind {
@@ -519,7 +542,9 @@ impl DriveInfo {
         } else {
             self.label.clone()
         };
-        if cfg!(windows) {
+        if !SHOW_DRIVE_LETTERS.load(std::sync::atomic::Ordering::Relaxed) {
+            label
+        } else if cfg!(windows) {
             format!("{} ({})", label, letter)
         } else if letter.is_empty() || letter == "/" {
             label

@@ -3,13 +3,13 @@
 
 use crate::app::{App, Cmd, Dialog, DragPayload};
 use crate::events::ConflictChoice;
-use crate::i18n::{t, Lang};
-use crate::settings::{Accent, ThemePref, ACCENTS};
+use crate::i18n::t;
 use crate::ui::icons;
 use crate::ui::theme;
 use crate::ui::widgets;
 use crate::util;
 use egui::{pos2, vec2, Align2, Color32, Frame, Id, Margin, Modal, Rect, Sense, Stroke, StrokeKind, Ui};
+use std::path::PathBuf;
 
 fn dialog_frame(p: &theme::Palette) -> Frame {
     Frame::new()
@@ -125,13 +125,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 });
             }
             Dialog::Options => {
-                ui.set_width(560.0);
-                options(app, ui);
-                buttons_right(ui, |ui| {
-                    if widgets::filled_button(ui, t("Close")).clicked() {
-                        keep = false;
-                    }
-                });
+                keep = crate::ui::options::show(app, ui);
             }
             Dialog::EditFavorite(idx) => {
                 ui.set_width(460.0);
@@ -141,6 +135,55 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 buttons_right(ui, |ui| {
                     if widgets::filled_button(ui, t("Close")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        keep = false;
+                    }
+                });
+            }
+            Dialog::ResumeJobs(jobs) => {
+                ui.set_width(480.0);
+                title(ui, Some(icons::ICON_RESTORE), t("Resume interrupted transfers?"));
+                ui.label(egui::RichText::new(t("These transfers were interrupted before they finished. Files already copied are kept; partially copied files continue where they stopped.")).color(p.on_surface_variant));
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    for j in jobs {
+                        ui.horizontal(|ui| {
+                            let icon = if j.is_move { icons::ICON_DRIVE_FILE_MOVE } else { icons::ICON_FILE_COPY };
+                            ui.label(egui::RichText::new(icon.codepoint).font(icons::font(icon, 20.0)).color(p.primary));
+                            ui.vertical(|ui| {
+                                let what = if j.srcs.len() == 1 {
+                                    util::file_name_of(&j.srcs[0])
+                                } else {
+                                    format!("{} {}", j.srcs.len(), t("items"))
+                                };
+                                let verb = if j.is_move { t("Moving") } else { t("Copying") };
+                                ui.label(egui::RichText::new(format!("{verb} {what}")).font(theme::semibold(13.0)).color(p.on_surface));
+                                let g = widgets::elided(ui, &format!("→ {}", j.dest.display()), theme::body(12.0), p.on_surface_variant, 400.0, 1);
+                                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                                ui.painter().galley(r.min, g, p.on_surface_variant);
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+                buttons_right(ui, |ui| {
+                    if widgets::filled_button(ui, t("Resume all")).clicked() {
+                        for j in jobs {
+                            crate::fs::ops::start(crate::fs::ops::Op::Resume {
+                                job: j.id,
+                                srcs: j.srcs.clone(),
+                                dest: j.dest.clone(),
+                                is_move: j.is_move,
+                            });
+                        }
+                        keep = false;
+                    }
+                    if widgets::outlined_button(ui, t("Discard")).clicked() {
+                        for j in jobs {
+                            crate::db::send(crate::db::DbCmd::DeleteJob(j.id));
+                        }
+                        keep = false;
+                    }
+                    if widgets::text_button(ui, None, t("Later"), false, true).clicked() {
                         keep = false;
                     }
                 });
@@ -262,203 +305,6 @@ fn properties(ui: &mut Ui, ps: &crate::app::PropsState, p: &theme::Palette) {
     }
 }
 
-fn options(app: &mut App, ui: &mut Ui) {
-    let p = app.pal;
-    title(ui, Some(icons::ICON_TUNE), t("Folder Options"));
-    let mut changed = false;
-    let mut theme_changed = false;
-    ui.set_max_width(560.0);
-    egui::ScrollArea::vertical().max_height(520.0).max_width(560.0).show(ui, |ui| {
-        ui.set_max_width(528.0);
-        widgets::section_title(ui, t("Appearance"));
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(t("Theme"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (pref, label, icon) in [
-                    (ThemePref::Dark, t("Dark"), icons::ICON_DARK_MODE),
-                    (ThemePref::Light, t("Light"), icons::ICON_LIGHT_MODE),
-                    (ThemePref::System, t("System default"), icons::ICON_BRIGHTNESS_AUTO),
-                ] {
-                    let sel = app.s.theme == pref;
-                    let v = if sel { widgets::Variant::Tonal } else { widgets::Variant::Text };
-                    if widgets::pill_button(ui, Some(icon), label, false, true, v).clicked() && !sel {
-                        app.s.theme = pref;
-                        theme_changed = true;
-                    }
-                }
-            });
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(t("Accent color"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for &(r, g, b) in ACCENTS.iter().rev() {
-                    let sel = app.s.accent == Accent::Rgb(r, g, b);
-                    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                    ui.painter().circle_filled(rect.center(), 12.0, Color32::from_rgb(r, g, b));
-                    if sel {
-                        ui.painter().circle_stroke(rect.center(), 12.5, Stroke::new(2.5, p.on_surface));
-                    }
-                    if resp.clicked() {
-                        app.s.accent = Accent::Rgb(r, g, b);
-                        theme_changed = true;
-                    }
-                }
-                if cfg!(windows) {
-                    let sel = app.s.accent == Accent::System;
-                    let v = if sel { widgets::Variant::Tonal } else { widgets::Variant::Text };
-                    if widgets::pill_button(ui, Some(icons::ICON_PALETTE), "Windows", false, true, v).clicked() {
-                        app.s.accent = Accent::System;
-                        theme_changed = true;
-                    }
-                }
-            });
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(t("Language"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (val, label) in [(Some(Lang::Fr), "Français"), (Some(Lang::En), "English"), (None, t("Automatic"))] {
-                    let sel = app.s.lang == val;
-                    let v = if sel { widgets::Variant::Tonal } else { widgets::Variant::Text };
-                    if widgets::pill_button(ui, None, label, false, true, v).clicked() && !sel {
-                        app.s.lang = val;
-                        crate::i18n::set_lang(val.unwrap_or_else(crate::i18n::detect_system_lang));
-                        changed = true;
-                    }
-                }
-            });
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(t("UI scale"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for s in [1.25f32, 1.1, 1.0, 0.9] {
-                    let sel = (app.s.ui_scale - s).abs() < 0.01;
-                    let v = if sel { widgets::Variant::Tonal } else { widgets::Variant::Text };
-                    if widgets::pill_button(ui, None, &format!("{}%", (s * 100.0).round()), false, true, v).clicked() {
-                        app.s.ui_scale = s;
-                        changed = true;
-                    }
-                }
-            });
-        });
-        ui.add_space(10.0);
-        ui.separator();
-        widgets::section_title(ui, t("View"));
-        changed |= widgets::switch_row(ui, t("Hidden items"), &mut app.s.show_hidden);
-        changed |= widgets::switch_row(ui, t("File name extensions"), &mut app.s.show_extensions);
-        changed |= widgets::switch_row(ui, t("Item check boxes"), &mut app.s.checkboxes);
-        changed |= widgets::switch_row(ui, t("Compact view"), &mut app.s.compact);
-        changed |= widgets::switch_row(ui, t("Show thumbnails instead of icons"), &mut app.s.thumbnails);
-        if cfg!(windows) {
-            changed |= widgets::switch_row(ui, t("Use system file icons"), &mut app.s.system_icons);
-        }
-        ui.add_space(10.0);
-        ui.separator();
-        widgets::section_title(ui, t("Behavior"));
-        changed |= widgets::switch_row(ui, t("Single-click to open an item"), &mut app.s.single_click);
-        changed |= widgets::switch_row(ui, t("Display delete confirmation dialog"), &mut app.s.confirm_delete);
-        ui.add_space(10.0);
-        ui.separator();
-        widgets::section_title(ui, t("Quick access"));
-        ui.label(
-            egui::RichText::new(t("Pinned folders go to Quick access, pinned files to the favorites bar."))
-                .font(theme::body(12.0))
-                .color(p.on_surface_variant),
-        );
-        ui.add_space(4.0);
-        let r = widgets::pill_button(
-            ui,
-            Some(icons::ICON_PUSH_PIN),
-            t("Import pinned items from Windows Explorer"),
-            false,
-            cfg!(windows),
-            widgets::Variant::Outlined,
-        );
-        if r.clicked() {
-            app.cmds.push(Cmd::ImportExplorerPins);
-        }
-        if !cfg!(windows) {
-            r.on_disabled_hover_text(t("Only available on Windows"));
-        }
-        ui.add_space(10.0);
-        ui.separator();
-        widgets::section_title(ui, t("Search index"));
-        let st = crate::index::status();
-        let status = if let Some(r) = &st.crawling {
-            format!("{} {} · {}", t("Indexing"), r.display(), util::format_count(st.crawled as u64))
-        } else {
-            format!("{} · {} {}", t("Index ready"), util::format_count(st.total as u64), t("files indexed"))
-        };
-        ui.label(egui::RichText::new(status).color(p.on_surface_variant));
-        ui.add_space(4.0);
-        ui.label(t("Indexed locations"));
-        let mut remove = None;
-        for (i, r) in app.s.index_roots.iter().enumerate() {
-            ui.horizontal(|ui| {
-                icons::paint(ui.painter(), ui.cursor().min + vec2(10.0, 12.0), icons::filled(icons::ICON_FOLDER), 18.0, p.folder);
-                ui.add_space(24.0);
-                let g = widgets::elided(ui, &r.to_string_lossy(), theme::body(13.5), p.on_surface, ui.available_width() - 40.0, 1);
-                let (rr, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                ui.painter().galley(rr.min, g, p.on_surface);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::icon_button_sized(ui, icons::ICON_CLOSE, 28.0, 16.0, t("Remove"), true, false).clicked() {
-                        remove = Some(i);
-                    }
-                });
-            });
-        }
-        let mut reindex = false;
-        if let Some(i) = remove {
-            app.s.index_roots.remove(i);
-            reindex = true;
-        }
-        ui.horizontal(|ui| {
-            let cur = app.tab().loc.path().map(|x| x.to_path_buf());
-            if let Some(cur) = cur {
-                if widgets::outlined_button(ui, t("Add current folder")).clicked()
-                    && !app.s.index_roots.iter().any(|r| util::paths_equal(r, &cur))
-                {
-                    app.s.index_roots.push(cur);
-                    reindex = true;
-                }
-            }
-            if widgets::outlined_button(ui, t("Rebuild index")).clicked() {
-                crate::index::rebuild();
-            }
-        });
-        if reindex {
-            crate::index::configure(app.s.index_roots.clone());
-            crate::index::rebuild();
-            changed = true;
-        }
-        ui.add_space(10.0);
-        ui.separator();
-        widgets::section_title(ui, t("Cache"));
-        let db_path = crate::db::path().map(|p| p.display().to_string()).unwrap_or_default();
-        kv(ui, t("Database"), &format!("{} ({})", db_path, util::format_size(crate::db::db_file_size())));
-        kv(ui, t("Thumbnails"), &format!("{} {}", util::format_count(app.thumb_count.max(0) as u64), t("thumbnails cached")));
-        if widgets::outlined_button(ui, t("Clear thumbnail cache")).clicked() {
-            crate::db::send(crate::db::DbCmd::ClearThumbs);
-            crate::thumbs::clear_memory();
-            app.thumb_count = 0;
-        }
-    });
-    if theme_changed {
-        app.force_theme_refresh();
-        changed = true;
-    }
-    if changed {
-        for t in &mut app.tabs {
-            t.view_dirty = true;
-        }
-        app.mark_settings_dirty();
-    }
-}
-
 fn shortcuts(ui: &mut Ui) {
     let rows: &[(&str, &str)] = &[
         ("Ctrl+T / Ctrl+W", "New tab / Close tab"),
@@ -568,77 +414,316 @@ fn conflict(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Progress cards for running file operations (bottom-right).
+fn fmt_duration(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    if s >= 3600 {
+        format!("{} h {:02} min", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{} min {:02} s", s / 60, s % 60)
+    } else {
+        format!("{s} s")
+    }
+}
+
+/// Snapshot of an operation for one frame (the lock is not held while drawing).
+struct OpView {
+    id: u64,
+    kind: crate::fs::ops::OpKind,
+    title: String,
+    current: String,
+    frac: Option<f32>,
+    cur_frac: Option<f32>,
+    scanning: bool,
+    waiting: bool,
+    verifying: bool,
+    external: bool,
+    finished: bool,
+    paused: bool,
+    elapsed: std::time::Duration,
+    done_b: u64,
+    total_b: u64,
+    done_items: u64,
+    total_items: u64,
+    speed: f64,
+    skipped: u64,
+    verified: u64,
+    files: Vec<crate::fs::ops::FileRec>,
+    failed: Vec<(PathBuf, PathBuf, String)>,
+}
+
+/// Transfer cards (bottom-right), TeraCopy-like for the built-in engine:
+/// pause / resume, skip the current file, cancel, per-file progress, speed,
+/// file list with status, and "Retry" for failed files at the end.
 pub fn progress(app: &mut App, ctx: &egui::Context) {
+    use crate::fs::ops::OpKind;
+    use std::sync::atomic::Ordering;
     let ops = crate::fs::ops::active();
     if ops.is_empty() {
         return;
     }
-    let p = app.pal;
     let screen = ctx.content_rect();
+    let mut any_running = false;
     egui::Area::new(Id::unique("ops-progress"))
         .order(egui::Order::Foreground)
         .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -44.0))
         .show(ctx, |ui| {
             for op in ops {
-                let (title, frac, current, cancel, scanning, elapsed, done_b, total_b) = {
+                let v = {
                     let s = op.lock();
                     let frac = if s.total_bytes > 0 {
-                        Some(s.done_bytes as f32 / s.total_bytes as f32)
-                    } else if s.total_items > 0 && !s.scanning && matches!(s.kind, crate::fs::ops::OpKind::Delete) {
+                        Some((s.done_bytes as f32 / s.total_bytes as f32).min(1.0))
+                    } else if s.total_items > 0 && !s.scanning && !matches!(s.kind, OpKind::Copy | OpKind::Move) {
                         Some(s.done_items as f32 / s.total_items as f32)
                     } else {
                         None
                     };
-                    (s.title.clone(), frac, s.current.clone(), s.cancel.clone(), s.scanning, s.started.elapsed(), s.done_bytes, s.total_bytes)
+                    let detailed = ui.ctx().data(|d| d.get_temp::<bool>(details_id(s.id))).unwrap_or(false);
+                    OpView {
+                        id: s.id,
+                        kind: s.kind,
+                        title: s.title.clone(),
+                        current: s.current.clone(),
+                        frac,
+                        cur_frac: (s.cur_size > 0).then(|| (s.cur_done as f32 / s.cur_size as f32).min(1.0)),
+                        scanning: s.scanning,
+                        waiting: s.waiting,
+                        verifying: s.verifying,
+                        external: s.external,
+                        finished: s.finished,
+                        paused: s.paused.load(Ordering::Relaxed),
+                        elapsed: s.started.elapsed(),
+                        done_b: s.done_bytes,
+                        total_b: s.total_bytes,
+                        done_items: s.done_items,
+                        total_items: s.total_items,
+                        speed: s.speed(),
+                        skipped: s.skipped,
+                        verified: s.verified,
+                        files: if detailed { s.files.iter().rev().take(300).cloned().collect() } else { Vec::new() },
+                        failed: s.failed.clone(),
+                    }
                 };
-                if elapsed.as_millis() < 400 {
+                if v.elapsed.as_millis() < 400 && !v.finished {
                     continue; // quick operations don't flash a card
                 }
-                Frame::new()
-                    .fill(p.surface_high)
-                    .corner_radius(16)
-                    .inner_margin(Margin::same(16))
-                    .shadow(egui::Shadow {
-                        offset: [0, 6],
-                        blur: 24,
-                        spread: 0,
-                        color: p.shadow,
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(340.0f32.min(screen.width() - 40.0));
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&title).font(theme::semibold(13.0)).color(p.on_surface));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if widgets::icon_button_sized(ui, icons::ICON_CLOSE, 26.0, 16.0, t("Cancel"), true, false).clicked() {
-                                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                                }
-                            });
-                        });
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-                        widgets::progress_bar(ui, r, frac, p.primary, p.surface_highest);
-                        let sub = if scanning {
-                            t("Preparing...").to_string()
-                        } else if total_b > 0 {
-                            let speed = done_b as f64 / elapsed.as_secs_f64().max(0.1);
-                            let remain = if speed > 0.0 { (total_b - done_b.min(total_b)) as f64 / speed } else { 0.0 };
-                            format!(
-                                "{} / {} · {}/s · {} s {} · {}",
-                                util::format_size(done_b),
-                                util::format_size(total_b),
-                                util::format_size(speed as u64),
-                                remain.round(),
-                                t("remaining"),
-                                current
-                            )
-                        } else {
-                            current
-                        };
-                        let g = widgets::elided(ui, &sub, theme::body(11.5), p.on_surface_variant, ui.available_width(), 1);
-                        ui.add_space(4.0);
-                        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                        ui.painter().galley(r.min, g, p.on_surface_variant);
-                    });
+                if !v.finished {
+                    any_running = true;
+                }
+                op_card(app, ui, &op, &v, screen.width());
                 ui.add_space(8.0);
+            }
+        });
+    if any_running {
+        ctx.request_repaint_after(std::time::Duration::from_millis(150));
+    }
+}
+
+/// Id of the "details expanded" flag of an operation card.
+fn details_id(op: u64) -> Id {
+    Id::unique(("op-details", op))
+}
+
+fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView, screen_w: f32) {
+    use crate::fs::ops::{FileStatus, OpKind};
+    use std::sync::atomic::Ordering;
+    let p = app.pal;
+    let transfer = matches!(v.kind, OpKind::Copy | OpKind::Move);
+    let controls = transfer && !v.external && !v.finished;
+    let details_id = details_id(v.id);
+    let mut detailed = ui.ctx().data(|d| d.get_temp::<bool>(details_id)).unwrap_or(false);
+    let with_errors = v.finished && !v.failed.is_empty();
+    Frame::new()
+        .fill(p.surface_high)
+        .corner_radius(16)
+        .inner_margin(Margin::same(16))
+        .shadow(egui::Shadow {
+            offset: [0, 6],
+            blur: 24,
+            spread: 0,
+            color: p.shadow,
+        })
+        .show(ui, |ui| {
+            ui.set_width(400.0f32.min(screen_w - 40.0));
+            // Header: icon, title, controls.
+            ui.horizontal(|ui| {
+                let (icon, col) = if with_errors {
+                    (icons::ICON_ERROR, p.error)
+                } else {
+                    match v.kind {
+                        OpKind::Copy => (icons::ICON_FILE_COPY, p.primary),
+                        OpKind::Move => (icons::ICON_DRIVE_FILE_MOVE, p.primary),
+                        OpKind::Delete | OpKind::Purge => (icons::ICON_DELETE, p.primary),
+                        OpKind::Recycle => (icons::ICON_DELETE, p.primary),
+                        OpKind::Restore => (icons::ICON_RESTORE_FROM_TRASH, p.primary),
+                    }
+                };
+                ui.label(egui::RichText::new(icon.codepoint).font(icons::font(icon, 20.0)).color(col));
+                let title = if with_errors { t("Finished with errors").to_string() } else { v.title.clone() };
+                let reserve = if controls { 4.0 * 30.0 } else { 2.0 * 30.0 };
+                let g = widgets::elided(ui, &title, theme::semibold(13.0), p.on_surface, ui.available_width() - reserve, 1);
+                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                ui.painter().galley(r.min, g, p.on_surface);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let st = op.lock();
+                    let (cancel, paused, skip) = (st.cancel.clone(), st.paused.clone(), st.skip.clone());
+                    drop(st);
+                    if v.finished {
+                        if widgets::icon_button_sized(ui, icons::ICON_CLOSE, 28.0, 18.0, t("Close"), true, false).clicked() {
+                            op.lock().dismissed = true;
+                        }
+                    } else if !v.external
+                        && widgets::icon_button_sized(ui, icons::ICON_CLOSE, 28.0, 18.0, t("Cancel"), true, false).clicked()
+                    {
+                        paused.store(false, Ordering::Relaxed);
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    if controls {
+                        if widgets::icon_button_sized(ui, icons::ICON_SKIP_NEXT, 28.0, 18.0, t("Skip current file"), !v.scanning && !v.waiting, false).clicked() {
+                            skip.store(true, Ordering::Relaxed);
+                        }
+                        let (pi, pt) = if v.paused { (icons::ICON_PLAY_ARROW, t("Resume")) } else { (icons::ICON_PAUSE, t("Pause")) };
+                        if widgets::icon_button_sized(ui, pi, 28.0, 18.0, pt, true, v.paused).clicked() {
+                            paused.store(!v.paused, Ordering::Relaxed);
+                        }
+                    }
+                    if transfer && !v.external {
+                        let di = if detailed { icons::ICON_EXPAND_LESS } else { icons::ICON_EXPAND_MORE };
+                        if widgets::icon_button_sized(ui, di, 28.0, 18.0, t("Details"), true, detailed).clicked() {
+                            detailed = !detailed;
+                            ui.ctx().data_mut(|d| d.insert_temp(details_id, detailed));
+                        }
+                    }
+                });
+            });
+            ui.add_space(6.0);
+
+            if with_errors {
+                let msg = format!(
+                    "{} · {} {} · {} {}",
+                    util::format_size(v.done_b),
+                    v.failed.len(),
+                    t("failed"),
+                    v.skipped,
+                    t("skipped")
+                );
+                ui.label(egui::RichText::new(msg).font(theme::body(12.0)).color(p.on_surface_variant));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().id_salt(("op-failed", v.id)).max_height(140.0).show(ui, |ui| {
+                    for (src, _, err) in v.failed.iter().take(200) {
+                        let name = util::file_name_of(src);
+                        let g = widgets::elided(ui, &name, theme::body(12.5), p.on_surface, ui.available_width(), 1);
+                        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                        ui.painter().galley(r.min, g, p.on_surface);
+                        let g = widgets::elided(ui, err, theme::body(11.5), p.error, ui.available_width(), 2);
+                        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                        ui.painter().galley(r.min, g, p.error);
+                        ui.add_space(3.0);
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if widgets::filled_button(ui, t("Retry")).clicked() {
+                            let pairs: Vec<(PathBuf, PathBuf)> = v.failed.iter().map(|(s, d, _)| (s.clone(), d.clone())).collect();
+                            op.lock().dismissed = true;
+                            crate::fs::ops::start(crate::fs::ops::Op::Retry(pairs));
+                        }
+                        if widgets::outlined_button(ui, t("Close")).clicked() {
+                            op.lock().dismissed = true;
+                        }
+                    });
+                });
+                return;
+            }
+
+            // Overall progress.
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+            let bar = if v.paused { p.outline } else { p.primary };
+            widgets::progress_bar(ui, r, if v.waiting || v.external { None } else { v.frac }, bar, p.surface_highest);
+            ui.add_space(4.0);
+            let status = if v.external {
+                t("Windows is handling this transfer").to_string()
+            } else if v.waiting {
+                t("Waiting in queue…").to_string()
+            } else if v.scanning {
+                t("Preparing...").to_string()
+            } else if v.total_b > 0 {
+                let remain = if v.speed > 0.0 { (v.total_b.saturating_sub(v.done_b)) as f64 / v.speed } else { 0.0 };
+                let pct = (v.frac.unwrap_or(0.0) * 100.0).round();
+                if v.paused {
+                    format!("{} · {pct}% · {} / {}", t("Paused"), util::format_size(v.done_b), util::format_size(v.total_b))
+                } else {
+                    format!(
+                        "{pct}% · {} / {} · {}/s · {} {}",
+                        util::format_size(v.done_b),
+                        util::format_size(v.total_b),
+                        util::format_size(v.speed as u64),
+                        fmt_duration(remain),
+                        t("remaining")
+                    )
+                }
+            } else {
+                v.current.clone()
+            };
+            let g = widgets::elided(ui, &status, theme::body(11.5), p.on_surface_variant, ui.available_width(), 1);
+            let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+            ui.painter().galley(r.min, g, p.on_surface_variant);
+
+            // Current file with its own bar (built-in transfers).
+            if transfer && !v.external && !v.scanning && !v.waiting && !v.current.is_empty() {
+                ui.add_space(6.0);
+                let label = if v.verifying { format!("{} {}", t("Verifying"), v.current) } else { v.current.clone() };
+                let g = widgets::elided(ui, &label, theme::body(12.0), p.on_surface, ui.available_width(), 1);
+                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                ui.painter().galley(r.min, g, p.on_surface);
+                ui.add_space(3.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
+                let col = if v.verifying { p.tertiary } else { bar };
+                widgets::progress_bar(ui, r, if v.verifying { None } else { v.cur_frac }, col, p.surface_highest);
+                ui.add_space(3.0);
+                let mut parts = vec![format!("{} / {} {}", util::format_count(v.done_items), util::format_count(v.total_items), t("items"))];
+                if v.verified > 0 {
+                    parts.push(format!("{} {}", v.verified, t("verified")));
+                }
+                if v.skipped > 0 {
+                    parts.push(format!("{} {}", v.skipped, t("skipped")));
+                }
+                if !v.failed.is_empty() {
+                    parts.push(format!("{} {}", v.failed.len(), t("failed")));
+                }
+                parts.push(fmt_duration(v.elapsed.as_secs_f64()));
+                ui.label(egui::RichText::new(parts.join(" · ")).font(theme::body(11.0)).color(p.on_surface_variant));
+            }
+
+            // Details: recent files with their status (newest first).
+            if detailed && transfer && !v.external {
+                ui.add_space(6.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, p.outline_variant));
+                ui.add_space(4.0);
+                if v.files.is_empty() {
+                    ui.label(egui::RichText::new(t("No file copied yet")).font(theme::body(12.0)).color(p.on_surface_variant));
+                }
+                egui::ScrollArea::vertical().id_salt(("op-files", v.id)).max_height(180.0).show(ui, |ui| {
+                    for f in &v.files {
+                        let (icon, col, tip) = match f.status {
+                            FileStatus::Copied => (icons::ICON_CHECK, p.primary, t("Copied")),
+                            FileStatus::Verified => (icons::ICON_VERIFIED, p.tertiary, t("Verified")),
+                            FileStatus::Skipped => (icons::ICON_SKIP_NEXT, p.on_surface_variant, t("Skipped")),
+                            FileStatus::Failed => (icons::ICON_ERROR, p.error, t("Failed")),
+                        };
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+                        icons::paint(ui.painter(), pos2(r.min.x + 9.0, r.center().y), icon, 16.0, col);
+                        let size = if f.size > 0 { util::format_size(f.size) } else { String::new() };
+                        let sg = widgets::elided(ui, &size, theme::body(11.5), p.on_surface_variant, 90.0, 1);
+                        let ng = widgets::elided(ui, &f.name, theme::body(12.0), p.on_surface, r.width() - 30.0 - sg.size().x - 8.0, 1);
+                        ui.painter().galley(pos2(r.min.x + 24.0, r.center().y - ng.size().y / 2.0), ng, p.on_surface);
+                        ui.painter().galley(pos2(r.max.x - sg.size().x - 4.0, r.center().y - sg.size().y / 2.0), sg, p.on_surface_variant);
+                        resp.on_hover_text(tip);
+                    }
+                });
             }
         });
 }

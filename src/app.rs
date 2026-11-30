@@ -42,6 +42,8 @@ pub struct NavTree {
     pub children: HashMap<PathBuf, Vec<PathBuf>>,
     pub requested: HashSet<PathBuf>,
     pub this_pc_expanded: bool,
+    /// Scroll the navigation pane to the current folder's row once.
+    pub reveal: bool,
 }
 
 pub struct PropsState {
@@ -64,6 +66,8 @@ pub enum Dialog {
     Options,
     Shortcuts,
     EditFavorite(usize),
+    /// Transfers interrupted by a previous exit (built-in copy engine).
+    ResumeJobs(Vec<db::Job>),
 }
 
 pub struct ConflictUi {
@@ -176,6 +180,9 @@ pub struct App {
     pub first_frame_done: bool,
     pub drop_hover_target: Option<PathBuf>,
     pub palette: Option<crate::ui::palette::PaletteState>,
+    /// Settings as they were when the Options dialog opened ("Revert").
+    pub options_snapshot: Option<Settings>,
+    pub options_tab: crate::settings::OptCat,
 }
 
 static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
@@ -190,6 +197,9 @@ impl App {
         crate::events::set_context(ctx.clone());
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let s = Settings::load();
+        crate::model::set_display_flags(s.show_drive_letters, s.show_protected_os);
+        crate::fs::ops::set_options(s.copy_options());
+        crate::search::set_options(s.search_use_index, s.search_system_dirs);
         crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
         crate::ui::fonts::install(ctx);
         crate::thumbs::init();
@@ -229,6 +239,8 @@ impl App {
             first_frame_done: false,
             drop_hover_target: None,
             palette: None,
+            options_snapshot: None,
+            options_tab: crate::settings::OptCat::General,
         };
         app.apply_theme(ctx);
 
@@ -250,7 +262,7 @@ impl App {
             }
         }
         if locs.is_empty() {
-            locs.push(Location::Home);
+            locs.push(app.start_location());
         }
         let active = if app.s.restore_tabs { app.s.active_tab.min(locs.len() - 1) } else { 0 };
         for l in locs {
@@ -259,6 +271,12 @@ impl App {
         app.active = active;
         app.recent = db::get_recent(40);
         app.thumb_count = db::thumb_count();
+        if app.s.copy_resume && app.s.copy_engine == crate::settings::CopyEngine::Builtin {
+            let jobs = crate::fs::ops::resumable_jobs();
+            if !jobs.is_empty() {
+                app.dialog = Some(Dialog::ResumeJobs(jobs));
+            }
+        }
         app
     }
 
@@ -270,8 +288,56 @@ impl App {
         &mut self.tabs[self.active]
     }
 
+    /// Drives to list, honoring "Hide empty drives" (no media inserted).
+    pub fn visible_drives(&self) -> Vec<crate::model::DriveInfo> {
+        self.drives
+            .iter()
+            .filter(|d| !self.s.hide_empty_drives || d.total > 0 || d.kind == crate::model::DriveKind::Fixed)
+            .cloned()
+            .collect()
+    }
+
+    /// "Open File Explorer to": Home or This PC.
+    pub fn start_location(&self) -> Location {
+        match self.s.start_page {
+            crate::settings::StartPage::Home => Location::Home,
+            crate::settings::StartPage::ThisPc => Location::ThisPc,
+        }
+    }
+
     pub fn mark_settings_dirty(&mut self) {
         self.settings_dirty = Some(Instant::now());
+    }
+
+    /// Applies the side effects of a settings change made in the Options
+    /// dialog (`old` is the previous value).
+    pub fn settings_changed(&mut self, old: &Settings) {
+        let s = self.s.clone();
+        crate::model::set_display_flags(s.show_drive_letters, s.show_protected_os);
+        crate::fs::ops::set_options(s.copy_options());
+        crate::search::set_options(s.search_use_index, s.search_system_dirs);
+        if s.theme != old.theme || s.accent != old.accent || s.ui_scale != old.ui_scale {
+            self.force_theme_refresh();
+        }
+        if s.lang != old.lang {
+            crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
+        }
+        if s.index_roots != old.index_roots {
+            crate::index::configure(s.index_roots.clone());
+            crate::index::rebuild();
+        }
+        if s.show_hidden != old.show_hidden || s.show_protected_os != old.show_protected_os {
+            self.tree.children.clear();
+            self.tree.requested.clear();
+        }
+        if s.preview_handlers != old.preview_handlers {
+            self.preview_reset();
+            self.update_preview();
+        }
+        for t in &mut self.tabs {
+            t.view_dirty = true;
+        }
+        self.mark_settings_dirty();
     }
 
     // -----------------------------------------------------------------------
@@ -425,6 +491,16 @@ impl App {
 
     /// (Re)loads the content of a tab for `loc`.
     fn load(&mut self, ti: usize, loc: Location) {
+        // Folder option "Expand to open folder" (navigation pane).
+        if let (true, Location::Folder(p)) = (self.s.expand_to_open_folder && ti == self.active, &loc) {
+            let ancestors: Vec<PathBuf> = p.ancestors().skip(1).map(Path::to_path_buf).collect();
+            for a in ancestors {
+                self.request_tree(&a);
+                self.tree.expanded.insert(a);
+            }
+            self.tree.this_pc_expanded = true;
+            self.tree.reveal = true;
+        }
         if self.tabs[ti].req != 0 {
             self.remember_view(ti);
         }
@@ -619,6 +695,11 @@ impl App {
                 None
             };
             if let Some(loc) = folder_loc {
+                // Folder option "Open each folder in its own window".
+                if let (true, false, Location::Folder(p)) = (self.s.open_folders_new_window, new_tab, &loc) {
+                    crate::platform::spawn_new_window(Some(p));
+                    continue;
+                }
                 if new_tab || navigated {
                     self.open_tab(loc, false);
                 } else {
@@ -684,7 +765,7 @@ impl App {
             return;
         }
         self.preview = PreviewState::default();
-        if let Some(e) = sel.filter(|e| !e.is_dir) {
+        if let Some(e) = sel.filter(|e| !e.is_dir && (self.s.preview_handlers || self.s.details_pane)) {
             self.preview.path = Some(e.path.clone());
             self.preview.loading = true;
             self.preview.req =
@@ -1003,7 +1084,7 @@ impl App {
                 self.refresh(ti, false)
             }
             Cmd::NewTab(loc) => {
-                let loc = loc.unwrap_or(Location::Home);
+                let loc = loc.unwrap_or_else(|| self.start_location());
                 self.open_tab(loc, true);
                 self.preview_reset();
             }
@@ -1352,7 +1433,10 @@ impl App {
                 }
                 Err(e) => self.error(t("Error"), e),
             },
-            Cmd::Options => self.dialog = Some(Dialog::Options),
+            Cmd::Options => {
+                self.options_snapshot = Some(self.s.clone());
+                self.dialog = Some(Dialog::Options);
+            }
             Cmd::RestoreSelected | Cmd::RestoreAll | Cmd::PurgeSelected => {
                 let t = self.tab();
                 let items: Vec<trash::TrashItem> = if matches!(cmd, Cmd::RestoreAll) {
@@ -1856,6 +1940,22 @@ impl App {
                     .flatten()
                     .collect()
             });
+            let browsing = !matches!(t.loc, Location::Home | Location::ThisPc);
+            if !self.s.typing_selects && browsing {
+                // "Automatically type into the Search Box": typing filters the folder.
+                let text: String = typed.iter().filter(|c| !c.is_control()).collect();
+                if !text.trim().is_empty() || (!text.is_empty() && t.find.is_some()) {
+                    let mut f = t.find.take().unwrap_or_default();
+                    f.push_str(&text);
+                    t.find = Some(f);
+                    t.find_focus = true;
+                    t.find_caret_end = true;
+                    t.view_dirty = true;
+                    t.clear_selection();
+                    t.reset_scroll = true;
+                }
+                return;
+            }
             for ch in typed {
                 if !ch.is_control() && !(ch == ' ' && t.typeahead.is_empty()) {
                     t.type_ahead(ch);

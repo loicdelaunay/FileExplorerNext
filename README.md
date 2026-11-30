@@ -53,6 +53,8 @@ accompagne chaque exe.
 - **Sélection** à la Windows : clic, Ctrl+clic, Maj+clic, rectangle de sélection, flèches / Origine / Fin / Page, recherche par frappe (taper le début d'un nom), cases à cocher optionnelles.
 - **Renommage en place** (F2) avec sélection du nom sans l'extension, **Nouveau dossier** (Ctrl+Maj+N) directement en mode renommage.
 - **Glisser-déposer** interne (déplacer sur le même volume, copier sinon, Ctrl = copier, Maj = déplacer) vers les dossiers, le volet de navigation, le fil d'Ariane, les cartes ; dépôt de fichiers venant d'autres applications.
+- **Moteur de copie intégré inspiré de TeraCopy** (par défaut) : **pause / reprise**, **ignorer le fichier en cours**, annulation, barre globale + barre du fichier en cours, vitesse et temps restant, liste détaillée des fichiers avec leur état (copié, vérifié, ignoré, en échec). Les fichiers en échec n'interrompent pas le transfert : ils sont listés à la fin avec le message d'erreur et un bouton **Réessayer**. Options : **vérification CRC32** après copie, file d'attente (un transfert à la fois), conservation des dates, taille du tampon (1 à 64 Mo). **Reprise après redémarrage** : chaque transfert est enregistré dans SQLite ; s'il est interrompu (fermeture, plantage, coupure), l'application propose au démarrage de le reprendre — les fichiers terminés sont sautés et les fichiers partiellement copiés **continuent là où ils s'étaient arrêtés**.
+- **Moteur de copie Windows** en option (Options → Copie) : copies et déplacements confiés à `IFileOperation`, avec les fenêtres de progression et de conflit de l'Explorateur.
 - **Opérations de fichiers** en arrière-plan avec carte de progression (vitesse, temps restant, annulation), conflits « Remplacer / Ignorer / Conserver les deux » (avec « pour tous »), « - Copie » lors d'un collage dans le même dossier, **Ctrl+Z** (renommage, déplacement, copie, création, suppression vers la Corbeille).
 - **Presse-papiers compatible avec l'Explorateur Windows** (format `CF_HDROP` + « Preferred DropEffect ») : copier dans l'un, coller dans l'autre.
 - **Corbeille** : liste (emplacement d'origine, date de suppression), restaurer la sélection / tout, vider, suppression définitive.
@@ -63,7 +65,13 @@ accompagne chaque exe.
 - Fichiers OneDrive « à la demande » : jamais téléchargés pour une miniature ou un aperçu (cache de miniatures du système).
 - Onglets réordonnables par glisser-déposer, infobulles d'éléments (type, taille, date).
 - Actualisation automatique des dossiers affichés (surveillance `ReadDirectoryChangesW`).
-- Options : thème clair / sombre / système, couleur d'accent (dont celle de Windows), langue (français / anglais, détection automatique), échelle, éléments masqués, extensions, affichage compact, clic simple, confirmation de suppression, emplacements indexés, vidage du cache.
+- **Options en onglets** (Général, Affichage, Navigation, Recherche, Copie, Apparence, Avancé), appliquées en direct, avec **Valeurs par défaut** (réinitialise l'onglet courant) et **Rétablir** (annule toutes les modifications depuis l'ouverture de la fenêtre). On y retrouve les **options des dossiers de l'Explorateur Windows** :
+  - *Général* : ouvrir l'Explorateur dans Accueil ou Ce PC, ouvrir chaque dossier dans la même fenêtre ou dans une nouvelle, **ouvrir les éléments par simple clic ou par double-clic**, afficher les fichiers récents, effacer l'historique, restaurer les onglets, confirmation de suppression, import des épinglés Windows ;
+  - *Affichage* : vue par défaut, fichiers cachés, fichiers protégés du système, extensions, cases à cocher, affichage compact, toujours des icônes, icône du type sur les miniatures, chemin complet dans la barre de titre, lettres de lecteurs, lecteurs vides, infobulles, gestionnaires d'aperçu, barre d'état, fichiers NTFS compressés (bleu) / chiffrés (vert) en couleur, frappe dans la vue (sélectionner l'élément ou taper dans la recherche) ;
+  - *Navigation* : volet de navigation, favoris, développer jusqu'au dossier ouvert ;
+  - *Recherche* : utilisation de l'index, inclusion des répertoires système, emplacements indexés ;
+  - *Apparence* : thème clair / sombre / système, couleur d'accent (dont celle de Windows), langue (français / anglais, détection automatique), échelle ;
+  - *Avancé* : base de données, vidage du cache de miniatures.
 
 Raccourcis complets : menu « … » → *Raccourcis clavier*.
 
@@ -107,7 +115,8 @@ src/
 ├── fs/
 │   ├── listing.rs     listing multithread, cache mémoire LRU + SQLite, lots progressifs
 │   ├── walk.rs        parcours récursif parallèle (sans suivre les jonctions)
-│   ├── ops.rs         copier / déplacer / supprimer / corbeille, conflits, annulation
+│   ├── ops.rs         copier / déplacer / supprimer / corbeille, conflits, annulation,
+│   │                  moteur à la TeraCopy (pause, ignorer, CRC32, reprise, nouvel essai)
 │   ├── watcher.rs     surveillance des dossiers affichés
 │   ├── drives.rs      lecteurs (thread dédié : un lecteur réseau peut bloquer)
 │   └── known.rs       dossiers connus (Bureau, Téléchargements…)
@@ -124,7 +133,7 @@ src/
 
 Base de données (`FileExplorerNext.db`) : tables `settings`, `thumbs` (miniatures QOI indexées par
 chemin + date + taille, élaguées automatiquement), `dircache` (listings binaires compacts),
-`index_snapshots`, `pins`, `recent`.
+`index_snapshots`, `pins`, `recent`, `jobs` (transferts en cours, pour la reprise).
 
 Variables d'environnement utiles : `FEN_DB` (chemin de la base), `FEN_STARTUP_TIMING=1`
 (affiche le temps du premier rendu, des listings et des miniatures). Profil de compilation rapide

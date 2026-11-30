@@ -13,6 +13,22 @@ pub enum ThemePref {
     Dark,
 }
 
+/// Where new windows / tabs open (Explorer: "Open File Explorer to").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartPage {
+    Home,
+    ThisPc,
+}
+
+/// Which engine performs copies and moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyEngine {
+    /// FileExplorerNext's engine (pause, verify, retry, resume).
+    Builtin,
+    /// Windows (IFileOperation), like Explorer.
+    Windows,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Accent {
     System,
@@ -30,7 +46,7 @@ pub const ACCENTS: &[(u8, u8, u8)] = &[
     (0x5D, 0x5F, 0x71), // slate
 ];
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Columns {
     pub name: f32,
@@ -71,7 +87,7 @@ pub struct Favorite {
     pub color: [u8; 3],
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemePref,
@@ -103,6 +119,32 @@ pub struct Settings {
     pub restore_tabs: bool,
     pub favorites: Vec<Favorite>,
     pub fav_bar: bool,
+    // --- Windows Explorer folder options ---
+    pub start_page: StartPage,
+    pub open_folders_new_window: bool,
+    pub show_recent: bool,
+    pub file_icon_on_thumbs: bool,
+    pub full_path_in_title: bool,
+    pub hide_empty_drives: bool,
+    pub show_protected_os: bool,
+    pub show_drive_letters: bool,
+    pub show_tooltips: bool,
+    pub preview_handlers: bool,
+    pub show_status_bar: bool,
+    /// Typing in the view selects the item (true) or types in the find bar.
+    pub typing_selects: bool,
+    pub expand_to_open_folder: bool,
+    pub color_compressed: bool,
+    pub search_use_index: bool,
+    pub search_system_dirs: bool,
+    // --- Copy engine (TeraCopy-like) ---
+    pub copy_engine: CopyEngine,
+    pub copy_verify: bool,
+    pub copy_skip_errors: bool,
+    pub copy_queue: bool,
+    pub copy_keep_dates: bool,
+    pub copy_buffer_kb: u32,
+    pub copy_resume: bool,
 }
 
 impl Default for Settings {
@@ -141,6 +183,29 @@ impl Default for Settings {
             restore_tabs: true,
             favorites: Vec::new(),
             fav_bar: true,
+            start_page: StartPage::Home,
+            open_folders_new_window: false,
+            show_recent: true,
+            file_icon_on_thumbs: false,
+            full_path_in_title: false,
+            hide_empty_drives: false,
+            show_protected_os: false,
+            show_drive_letters: true,
+            show_tooltips: true,
+            preview_handlers: true,
+            show_status_bar: true,
+            typing_selects: true,
+            expand_to_open_folder: false,
+            color_compressed: false,
+            search_use_index: true,
+            search_system_dirs: false,
+            copy_engine: CopyEngine::Builtin,
+            copy_verify: false,
+            copy_skip_errors: true,
+            copy_queue: false,
+            copy_keep_dates: true,
+            copy_buffer_kb: 4096,
+            copy_resume: true,
         }
     }
 }
@@ -162,5 +227,105 @@ impl Settings {
 
     pub fn folder_key(path: &std::path::Path) -> String {
         path.to_string_lossy().to_lowercase()
+    }
+}
+
+/// Categories of the Options dialog (tabs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptCat {
+    General,
+    View,
+    Navigation,
+    Search,
+    Copy,
+    Appearance,
+    Advanced,
+}
+
+impl OptCat {
+    pub const ALL: [OptCat; 7] = [
+        OptCat::General,
+        OptCat::View,
+        OptCat::Navigation,
+        OptCat::Search,
+        OptCat::Copy,
+        OptCat::Appearance,
+        OptCat::Advanced,
+    ];
+}
+
+impl Settings {
+    /// Resets the options of one category to their default values
+    /// ("Restore defaults" of that tab). Window state, tabs, favorites,
+    /// column widths and per-folder views are never touched.
+    pub fn reset_category(&mut self, cat: OptCat) {
+        let d = Settings::default();
+        match cat {
+            OptCat::General => {
+                self.start_page = d.start_page;
+                self.single_click = d.single_click;
+                self.open_folders_new_window = d.open_folders_new_window;
+                self.show_recent = d.show_recent;
+                self.restore_tabs = d.restore_tabs;
+                self.confirm_delete = d.confirm_delete;
+            }
+            OptCat::View => {
+                self.show_hidden = d.show_hidden;
+                self.show_protected_os = d.show_protected_os;
+                self.show_extensions = d.show_extensions;
+                self.checkboxes = d.checkboxes;
+                self.compact = d.compact;
+                self.thumbnails = d.thumbnails;
+                self.file_icon_on_thumbs = d.file_icon_on_thumbs;
+                self.system_icons = d.system_icons;
+                self.full_path_in_title = d.full_path_in_title;
+                self.show_drive_letters = d.show_drive_letters;
+                self.hide_empty_drives = d.hide_empty_drives;
+                self.show_tooltips = d.show_tooltips;
+                self.preview_handlers = d.preview_handlers;
+                self.show_status_bar = d.show_status_bar;
+                self.color_compressed = d.color_compressed;
+                self.typing_selects = d.typing_selects;
+                self.default_view = d.default_view;
+            }
+            OptCat::Navigation => {
+                self.nav_pane = d.nav_pane;
+                self.fav_bar = d.fav_bar;
+                self.expand_to_open_folder = d.expand_to_open_folder;
+            }
+            OptCat::Search => {
+                self.search_use_index = d.search_use_index;
+                self.search_system_dirs = d.search_system_dirs;
+                self.index_roots = d.index_roots;
+            }
+            OptCat::Copy => {
+                self.copy_engine = d.copy_engine;
+                self.copy_verify = d.copy_verify;
+                self.copy_skip_errors = d.copy_skip_errors;
+                self.copy_queue = d.copy_queue;
+                self.copy_keep_dates = d.copy_keep_dates;
+                self.copy_buffer_kb = d.copy_buffer_kb;
+                self.copy_resume = d.copy_resume;
+            }
+            OptCat::Appearance => {
+                self.theme = d.theme;
+                self.accent = d.accent;
+                self.lang = d.lang;
+                self.ui_scale = d.ui_scale;
+            }
+            OptCat::Advanced => {}
+        }
+    }
+
+    pub fn copy_options(&self) -> crate::fs::ops::CopyOptions {
+        crate::fs::ops::CopyOptions {
+            verify: self.copy_verify,
+            skip_errors: self.copy_skip_errors,
+            queue: self.copy_queue,
+            keep_dates: self.copy_keep_dates,
+            buffer_kb: self.copy_buffer_kb,
+            windows_engine: self.copy_engine == CopyEngine::Windows,
+            persist: self.copy_resume,
+        }
     }
 }

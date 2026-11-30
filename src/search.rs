@@ -127,6 +127,28 @@ impl Matcher {
 }
 
 /// Starts a search job. Results are streamed to the tab as `SearchBatch` events.
+static USE_INDEX: AtomicBool = AtomicBool::new(true);
+static SYSTEM_DIRS: AtomicBool = AtomicBool::new(false);
+
+/// Search options: use the index when available, and whether live searches
+/// walk into system directories (Windows, Program Files, /proc...).
+pub fn set_options(use_index: bool, system_dirs: bool) {
+    USE_INDEX.store(use_index, Ordering::Relaxed);
+    SYSTEM_DIRS.store(system_dirs, Ordering::Relaxed);
+}
+
+fn is_system_dir(path: &std::path::Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if cfg!(windows) {
+        matches!(
+            name.as_str(),
+            "windows" | "program files" | "program files (x86)" | "programdata" | "$recycle.bin" | "system volume information" | "$windows.~bt" | "$windows.~ws" | "recovery"
+        ) && path.parent().is_some_and(|p| p.parent().is_none())
+    } else {
+        matches!(path.to_str(), Some("/proc" | "/sys" | "/dev" | "/run" | "/boot" | "/usr" | "/lib" | "/lib64" | "/bin" | "/sbin" | "/snap" | "/var/lib"))
+    }
+}
+
 pub fn start(
     tab: u64,
     req: u64,
@@ -146,7 +168,12 @@ pub fn start(
                 });
                 return;
             }
-            if let Some(mut results) = crate::index::search(&scope, &matcher, MAX_RESULTS, &cancel) {
+            let indexed = if USE_INDEX.load(Ordering::Relaxed) {
+                crate::index::search(&scope, &matcher, MAX_RESULTS, &cancel)
+            } else {
+                None
+            };
+            if let Some(mut results) = indexed {
                 if !show_hidden {
                     results.retain(|e| e.attrs & (ATTR_HIDDEN | ATTR_SYSTEM) == 0);
                 }
@@ -194,6 +221,7 @@ fn live_search(
         .unwrap_or(4)
         .min(8);
     let stop = AtomicBool::new(false);
+    let system_dirs = SYSTEM_DIRS.load(Ordering::Relaxed);
     crate::fs::walk::walk(scope, (), threads, &stop, |dir, _, entries| {
         if cancel.load(Ordering::Relaxed) {
             stop.store(true, Ordering::Relaxed);
@@ -206,7 +234,7 @@ fn live_search(
             if hidden && !show_hidden {
                 continue;
             }
-            if crate::fs::walk::descend(&e) {
+            if crate::fs::walk::descend(&e) && (system_dirs || !is_system_dir(&e.path)) {
                 sub.push((e.path.clone(), ()));
             }
             if matcher.matches(&e.name.to_lowercase(), e.is_dir) {
