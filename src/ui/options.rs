@@ -269,6 +269,7 @@ fn view(app: &mut App, ui: &mut Ui) {
     switch(ui, t("Decrease space between items (compact view)"), &mut s.compact, false);
     switch(ui, t("Always show icons, never thumbnails"), &mut s.thumbnails, true);
     switch(ui, t("Display file icon on thumbnails"), &mut s.file_icon_on_thumbs, false);
+    switch(ui, t("Show previews of pictures in folder icons"), &mut s.folder_previews, false);
     if cfg!(windows) {
         switch(ui, t("Use system file icons"), &mut s.system_icons, false);
     }
@@ -311,9 +312,37 @@ fn search(app: &mut App, ui: &mut Ui) {
     let status = if let Some(r) = &st.crawling {
         format!("{} {} · {}", t("Indexing"), r.display(), util::format_count(st.crawled as u64))
     } else {
-        format!("{} · {} {}", t("Index ready"), util::format_count(st.total as u64), t("files indexed"))
+        format!(
+            "{} · {} {} · {} {}",
+            t("Index ready"),
+            util::format_count(st.total as u64),
+            t("files indexed"),
+            util::format_size(crate::index::memory_size()),
+            t("in memory")
+        )
     };
     ui.label(egui::RichText::new(status).color(p.on_surface_variant));
+    if st.limited {
+        ui.label(
+            egui::RichText::new(t("Size limit reached: some locations are only partly indexed (searches there walk the disk)."))
+                .font(theme::body(12.0))
+                .color(p.error),
+        );
+    }
+    ui.add_space(4.0);
+    segmented(
+        ui,
+        t("Maximum index size"),
+        &mut app.s.index_max_entries,
+        &[
+            (250_000, "250 k"),
+            (1_000_000, "1 M"),
+            (2_000_000, "2 M"),
+            (5_000_000, "5 M"),
+            (0, t("Unlimited")),
+        ],
+    );
+    note(ui, t("Number of files and folders. About 70 MB of memory and 40 MB of database per million entries."));
     ui.add_space(4.0);
     ui.label(t("Indexed locations"));
     let mut remove = None;

@@ -142,6 +142,47 @@ pub fn paint_entry_icon(painter: &Painter, rect: Rect, e: &FileEntry, p: &Palett
 }
 
 /// A flat two-tone folder drawn with shapes (crisp at every size).
+/// Large folder icon with pictures peeking out of it (Windows 11 style):
+/// back of the folder, up to two photos, then the front flap over them.
+pub fn paint_folder_previews(painter: &Painter, rect: Rect, p: &Palette, alpha: f32, texs: &[egui::TextureHandle]) {
+    let s = rect.height();
+    let w = s;
+    let h = s * 0.78;
+    let r = rect.center() - egui::vec2(w / 2.0, h / 2.0 - s * 0.02);
+    let back = Rect::from_min_size(r, egui::vec2(w, h));
+    let radius = (s * 0.07) as u8;
+    let tab = Rect::from_min_size(back.min - egui::vec2(0.0, s * 0.06), egui::vec2(w * 0.42, s * 0.2));
+    painter.rect_filled(tab, radius, p.folder_dark.gamma_multiply(alpha));
+    painter.rect_filled(back, radius, p.folder_dark.gamma_multiply(alpha));
+    // Photos: the second one behind, shifted right and up.
+    let area_w = w * 0.84;
+    let area_h = h * 0.8;
+    let n = texs.len().min(2);
+    for (i, tex) in texs.iter().take(2).enumerate().rev() {
+        let size = tex.size_vec2();
+        let k = (area_w / size.x).min(area_h / size.y);
+        let d = size * k;
+        let shift = if n == 2 && i == 1 { egui::vec2(w * 0.07, -h * 0.07) } else if n == 2 { egui::vec2(-w * 0.04, 0.0) } else { egui::Vec2::ZERO };
+        let c = egui::pos2(back.center().x, back.min.y + h * 0.07 + d.y / 2.0) + shift;
+        let pr = Rect::from_center_size(c, d);
+        let border = (s * 0.018).max(1.5);
+        let cr = (s * 0.03) as u8;
+        painter.rect_filled(pr.expand(border), cr, Color32::WHITE.gamma_multiply(alpha));
+        painter.add(
+            egui::epaint::RectShape::filled(pr, cr, Color32::WHITE.gamma_multiply(alpha))
+                .with_texture(tex.id(), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))),
+        );
+    }
+    // Front flap, lower than usual so the photos show.
+    let front = Rect::from_min_max(back.min + egui::vec2(0.0, h * 0.6), back.max);
+    painter.rect_filled(front, radius, p.folder.gamma_multiply(alpha));
+    painter.hline(
+        front.x_range().shrink(radius as f32),
+        front.min.y + 1.0,
+        egui::Stroke::new((s * 0.012).max(1.0), Color32::from_white_alpha((40.0 * alpha) as u8)),
+    );
+}
+
 pub fn paint_big_folder(painter: &Painter, rect: Rect, p: &Palette, alpha: f32) {
     let s = rect.height();
     let w = s;

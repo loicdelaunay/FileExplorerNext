@@ -275,7 +275,7 @@ pub enum Location {
     ThisPc,
     RecycleBin,
     Folder(PathBuf),
-    Search { root: Box<Location>, query: String },
+    Search { root: Box<Location>, query: String, mode: crate::search::Deep },
     /// Inside an archive file: `inner` is the folder path in the archive ("" = root).
     Archive { archive: PathBuf, inner: String },
 }
@@ -315,7 +315,7 @@ impl Location {
                 }
                 util::file_name_of(p)
             }
-            Location::Search { root, query } => {
+            Location::Search { root, query, .. } => {
                 format!("{} - {} {}", query, t("Search Results in"), root.title())
             }
             Location::Archive { archive, inner } => match inner.rsplit('/').next().filter(|s| !s.is_empty()) {

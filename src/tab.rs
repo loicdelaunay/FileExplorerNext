@@ -81,6 +81,8 @@ pub struct Tab {
     pub find_focus: bool,
     /// Put the caret at the end instead of selecting all when focusing.
     pub find_caret_end: bool,
+    /// Progress of the running deep search.
+    pub search_progress: Option<crate::deepsearch::Progress>,
 }
 
 impl Tab {
@@ -126,6 +128,7 @@ impl Tab {
             find: None,
             find_focus: false,
             find_caret_end: false,
+            search_progress: None,
         }
     }
 
@@ -134,6 +137,7 @@ impl Tab {
     }
 
     pub fn clear_contents(&mut self) {
+        self.search_progress = None;
         self.entries.clear();
         self.view.clear();
         self.pos_of.clear();

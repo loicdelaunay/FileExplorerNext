@@ -137,6 +137,12 @@ pub struct Settings {
     pub color_compressed: bool,
     pub search_use_index: bool,
     pub search_system_dirs: bool,
+    /// Maximum number of index entries (0 = unlimited).
+    pub index_max_entries: u64,
+    /// Deep search: also search inside file contents.
+    pub search_content: bool,
+    /// Folder icons show previews of the pictures they contain.
+    pub folder_previews: bool,
     // --- Copy engine (TeraCopy-like) ---
     pub copy_engine: CopyEngine,
     pub copy_verify: bool,
@@ -199,6 +205,9 @@ impl Default for Settings {
             color_compressed: false,
             search_use_index: true,
             search_system_dirs: false,
+            index_max_entries: 0,
+            search_content: false,
+            folder_previews: true,
             copy_engine: CopyEngine::Builtin,
             copy_verify: false,
             copy_skip_errors: true,
@@ -287,6 +296,7 @@ impl Settings {
                 self.color_compressed = d.color_compressed;
                 self.typing_selects = d.typing_selects;
                 self.default_view = d.default_view;
+                self.folder_previews = d.folder_previews;
             }
             OptCat::Navigation => {
                 self.nav_pane = d.nav_pane;
@@ -297,6 +307,8 @@ impl Settings {
                 self.search_use_index = d.search_use_index;
                 self.search_system_dirs = d.search_system_dirs;
                 self.index_roots = d.index_roots;
+                self.index_max_entries = d.index_max_entries;
+                self.search_content = d.search_content;
             }
             OptCat::Copy => {
                 self.copy_engine = d.copy_engine;

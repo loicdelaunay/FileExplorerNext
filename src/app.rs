@@ -149,6 +149,9 @@ pub enum Cmd {
     AddFavorites(Vec<PathBuf>),
     RemoveFavorite(usize),
     ClearRecent,
+    /// Search every sub-folder of the current location (and file contents).
+    DeepSearch { query: String, content: bool },
+    StopSearch,
     Toast(String),
 }
 
@@ -204,6 +207,7 @@ impl App {
         crate::ui::fonts::install(ctx);
         crate::thumbs::init();
         crate::fs::drives::refresh_async();
+        crate::index::set_max_entries(s.index_max_entries as usize);
         crate::index::configure(s.index_roots.clone());
 
         let pins = match db::get_pins() {
@@ -321,6 +325,12 @@ impl App {
         }
         if s.lang != old.lang {
             crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
+        }
+        if s.index_max_entries != old.index_max_entries {
+            crate::index::set_max_entries(s.index_max_entries as usize);
+            if s.index_roots == old.index_roots {
+                crate::index::rebuild();
+            }
         }
         if s.index_roots != old.index_roots {
             crate::index::configure(s.index_roots.clone());
@@ -533,10 +543,10 @@ impl App {
                     cancel,
                 });
             }
-            Location::Search { root, query } => {
+            Location::Search { root, query, mode } => {
                 t.loading = true;
                 let scope = search_scope(root);
-                search::start(tab, req, scope, Matcher::parse(query), show_hidden, cancel);
+                search::start(tab, req, scope, query, Matcher::parse(query), show_hidden, *mode, cancel);
             }
             Location::Gallery => {
                 t.loading = true;
@@ -544,8 +554,10 @@ impl App {
                     tab,
                     req,
                     crate::fs::known::pictures_dir(),
+                    "",
                     Matcher::images(),
                     show_hidden,
+                    search::Deep::default(),
                     cancel,
                 );
             }
@@ -576,6 +588,7 @@ impl App {
         }
         if ti == self.active {
             crate::thumbs::new_generation();
+            crate::folderthumbs::new_generation();
             self.preview_reset();
         }
         self.update_watches();
@@ -850,6 +863,11 @@ impl App {
                         t.append(entries);
                     }
                 }
+                AppEvent::SearchProgress { tab, req, progress } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
+                        t.search_progress = Some(progress);
+                    }
+                }
                 AppEvent::SearchDone { tab, req, from_index } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
                         t.loading = false;
@@ -1080,6 +1098,7 @@ impl App {
             Cmd::Refresh => {
                 if matches!(self.tab().loc, Location::Folder(_)) {
                     crate::thumbs::new_generation();
+                    crate::folderthumbs::clear();
                 }
                 self.refresh(ti, false)
             }
@@ -1399,6 +1418,34 @@ impl App {
                 self.s.compact = !self.s.compact;
                 self.mark_settings_dirty();
             }
+            Cmd::DeepSearch { query, content } => {
+                // "Search deeper": every sub-folder, optionally file contents.
+                let cur = self.tab().loc.clone();
+                let root = cur.search_root().clone();
+                let query = query.trim().to_string();
+                if query.is_empty() || matches!(root, Location::RecycleBin | Location::Home | Location::ThisPc) {
+                    return;
+                }
+                if self.s.search_content != content {
+                    self.s.search_content = content;
+                    self.mark_settings_dirty();
+                }
+                self.tab_mut().find = None;
+                let new = Location::Search {
+                    root: Box::new(root),
+                    query,
+                    mode: search::Deep { deep: true, content },
+                };
+                if cur.is_search() {
+                    self.load(ti, new);
+                } else {
+                    self.navigate(ti, new, true);
+                }
+            }
+            Cmd::StopSearch => {
+                let t = self.tab_mut();
+                t.cancel.store(true, Ordering::Relaxed);
+            }
             Cmd::Search(q) => {
                 let q = q.trim().to_string();
                 let cur = self.tab().loc.clone();
@@ -1415,6 +1462,7 @@ impl App {
                 let new = Location::Search {
                     root: Box::new(root),
                     query: q,
+                    mode: search::Deep::default(),
                 };
                 if new == cur {
                     return;

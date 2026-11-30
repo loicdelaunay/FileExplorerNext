@@ -37,6 +37,12 @@ pub enum AppEvent {
         req: u64,
         entries: Vec<FileEntry>,
     },
+    /// Deep search progress (folders explored, bytes read, current work).
+    SearchProgress {
+        tab: u64,
+        req: u64,
+        progress: crate::deepsearch::Progress,
+    },
     SearchDone {
         tab: u64,
         req: u64,

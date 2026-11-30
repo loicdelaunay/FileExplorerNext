@@ -34,6 +34,7 @@ struct Opts {
     file_icon_on_thumbs: bool,
     tooltips: bool,
     color_compressed: bool,
+    folder_previews: bool,
 }
 
 fn opts(app: &App) -> Opts {
@@ -48,7 +49,27 @@ fn opts(app: &App) -> Opts {
         file_icon_on_thumbs: app.s.file_icon_on_thumbs,
         tooltips: app.s.show_tooltips,
         color_compressed: app.s.color_compressed,
+        folder_previews: app.s.folder_previews && app.s.thumbnails,
     }
+}
+
+/// Entry icon; large folder icons show the pictures they contain (Windows-like).
+fn paint_icon(ui: &Ui, rect: Rect, e: &FileEntry, o: &Opts, p: &Palette, alpha: f32) {
+    if o.folder_previews
+        && e.is_dir
+        && rect.height() >= 44.0
+        && !e.is_virtual()
+        && crate::fs::known::kind_of(&e.path).is_none()
+    {
+        if let Some(files) = crate::folderthumbs::get(&e.path) {
+            let texs: Vec<TextureHandle> = files.iter().filter_map(|f| crate::thumbs::get(f, false)).collect();
+            if !texs.is_empty() {
+                icons::paint_folder_previews(ui.painter(), rect, p, alpha, &texs);
+                return;
+            }
+        }
+    }
+    icons::paint_entry_icon(ui.painter(), rect, e, p, alpha);
 }
 
 /// Name color: NTFS compressed files in blue and encrypted ones in green
@@ -176,7 +197,8 @@ fn files(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
     let tb = app.tab();
     // Loading indicator (thin bar at the top, like Explorer's address bar progress).
-    if tb.loading && tb.load_started.elapsed().as_millis() > 120 {
+    let deep = matches!(&tb.loc, Location::Search { mode, .. } if mode.deep);
+    if tb.loading && !deep && tb.load_started.elapsed().as_millis() > 120 {
         let bar = Rect::from_min_size(full.min + vec2(16.0, 0.0), vec2(full.width() - 32.0, 3.0));
         widgets::progress_bar(ui, bar, None, p.primary, Color32::TRANSPARENT);
     }
@@ -196,6 +218,8 @@ fn files(app: &mut App, ui: &mut Ui) {
             }
         } else if tb.loc.is_search() {
             Some(t("No items match your search.").to_string())
+        } else if tb.find.as_deref().is_some_and(|f| !f.trim().is_empty()) && !tb.entries.is_empty() {
+            Some(t("No items in this folder match your search.").to_string())
         } else if matches!(tb.loc, Location::RecycleBin) {
             Some(t("Recycle Bin is empty.").to_string())
         } else if matches!(tb.loc, Location::Gallery) {
@@ -208,7 +232,23 @@ fn files(app: &mut App, ui: &mut Ui) {
             let icon = if tb.error.is_some() { icons::ICON_ERROR } else if tb.loading { icons::ICON_HOURGLASS_EMPTY } else { icons::ICON_FOLDER_OPEN };
             icons::paint(ui.painter(), c - vec2(0.0, 40.0), icons::outlined(icon), 48.0, p.on_surface_variant.gamma_multiply(0.6));
             let g = widgets::elided_centered(ui, &msg, theme::body(14.0), p.on_surface_variant, full.width() * 0.7, 6);
+            let gh = g.size().y;
             ui.painter().galley(pos2(widgets::center_x(&g, c.x), c.y), g, p.on_surface_variant);
+            // Nothing found: offer to search every sub-folder (and contents).
+            let query = match &tb.loc {
+                Location::Search { query, mode, .. } => Some((query.clone(), !mode.deep)),
+                _ => tb.find.clone().filter(|f| !f.trim().is_empty() && !tb.entries.is_empty()).map(|f| (f, true)),
+            };
+            if let (Some((q, deeper)), false, None) = (query, tb.loading, &tb.error) {
+                let w = 520.0f32.min(full.width() - 20.0);
+                let area = Rect::from_min_size(pos2(c.x - w / 2.0, c.y + gh + 14.0), vec2(w, 40.0));
+                let mut cu = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(area)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center)),
+                );
+                crate::ui::searchpanel::deep_controls(app, &mut cu, &q, deeper);
+            }
         }
     }
 }
@@ -1025,7 +1065,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
                                     paint_icon_badge(ui, tr, e, &p, alpha);
                                 }
                             }
-                            None => icons::paint_entry_icon(ui.painter(), ir.shrink(icon * 0.04), e, &p, alpha),
+                            None => paint_icon(ui, ir.shrink(icon * 0.04), e, &o, &p, alpha),
                         }
                         let text_top = ir.max.y + 6.0;
                         if renaming {
@@ -1058,7 +1098,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
                             Some(tex) => {
                                 paint_thumb(ui, ir, &tex, alpha, &p, big);
                             }
-                            None => icons::paint_entry_icon(ui.painter(), ir, e, &p, alpha),
+                            None => paint_icon(ui, ir, e, &o, &p, alpha),
                         }
                         let tx = ir.max.x + 10.0;
                         let tw = r.max.x - tx - 8.0;

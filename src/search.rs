@@ -90,6 +90,19 @@ impl Matcher {
         self.terms.is_empty()
     }
 
+    /// Only the filter terms (`ext:`, `kind:`) — used for content search,
+    /// where the free text is looked for inside the file instead.
+    pub fn filters_match(&self, lname: &str, is_dir: bool) -> bool {
+        self.terms.iter().all(|term| match term {
+            Term::Sub(_) | Term::Glob(_) => true,
+            Term::Ext(exts) => !is_dir && exts.contains(&crate::util::ext_of(lname)),
+            Term::Kind(kinds) => {
+                let k = if is_dir { FileKind::Folder } else { FileKind::from_ext(&crate::util::ext_of(lname)) };
+                kinds.contains(&k)
+            }
+        })
+    }
+
     /// `lname` must be lowercase.
     #[inline]
     pub fn matches(&self, lname: &str, is_dir: bool) -> bool {
@@ -137,7 +150,7 @@ pub fn set_options(use_index: bool, system_dirs: bool) {
     SYSTEM_DIRS.store(system_dirs, Ordering::Relaxed);
 }
 
-fn is_system_dir(path: &std::path::Path) -> bool {
+pub(crate) fn is_system_dir(path: &std::path::Path) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     if cfg!(windows) {
         matches!(
@@ -149,17 +162,42 @@ fn is_system_dir(path: &std::path::Path) -> bool {
     }
 }
 
+/// Deep search options (see `deepsearch`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Deep {
+    /// Walk every sub-folder (never the index), with progress.
+    pub deep: bool,
+    /// Also look inside file contents (`query` text).
+    pub content: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     tab: u64,
     req: u64,
     scope: PathBuf,
+    query: &str,
     matcher: Matcher,
     show_hidden: bool,
+    deep: Deep,
     cancel: Arc<AtomicBool>,
 ) {
+    let needle = if deep.content { crate::deepsearch::Needle::from_query(query) } else { None };
     std::thread::Builder::new()
         .name("search".into())
         .spawn(move || {
+            if deep.deep {
+                if !matcher.is_empty() || needle.is_some() {
+                    let sys = SYSTEM_DIRS.load(Ordering::Relaxed);
+                    crate::deepsearch::run(tab, req, scope, &matcher, needle, show_hidden, sys, &cancel);
+                }
+                emit(AppEvent::SearchDone {
+                    tab,
+                    req,
+                    from_index: false,
+                });
+                return;
+            }
             if matcher.is_empty() {
                 emit(AppEvent::SearchDone {
                     tab,

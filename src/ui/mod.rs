@@ -10,6 +10,7 @@ pub mod menus;
 pub mod navpane;
 pub mod options;
 pub mod pages;
+pub mod searchpanel;
 pub mod palette;
 pub mod sidepane;
 pub mod statusbar;
@@ -19,7 +20,7 @@ pub mod toolbar;
 pub mod widgets;
 
 use crate::app::App;
-use egui::{CentralPanel, Frame, Margin, Panel, Ui};
+use egui::{Rect, CentralPanel, Frame, Margin, Panel, Ui};
 
 pub fn root(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
@@ -88,9 +89,18 @@ pub fn root(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             let r = ui.max_rect();
             ui.painter().rect_filled(r, 16, p.card);
+            let mut inner = r.shrink2(egui::vec2(2.0, 6.0));
+            // Search results: options and deep search progress above the view.
+            let sp_h = searchpanel::height(app);
+            if sp_h > 0.0 {
+                let pr = Rect::from_min_size(inner.min, egui::vec2(inner.width(), sp_h));
+                searchpanel::show(app, ui, pr);
+                ui.painter().hline(pr.x_range().shrink(12.0), pr.max.y - 0.5, egui::Stroke::new(1.0, p.outline_variant));
+                inner.min.y += sp_h;
+            }
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(r.shrink2(egui::vec2(2.0, 6.0)))
+                    .max_rect(inner)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             child.set_clip_rect(r.shrink(1.0));
