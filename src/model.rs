@@ -12,6 +12,8 @@ pub const ATTR_READONLY: u32 = 4;
 pub const ATTR_LINK: u32 = 8;
 /// Cloud placeholder (OneDrive "files on demand"): reading it would download it.
 pub const ATTR_OFFLINE: u32 = 16;
+/// Member of an archive (virtual path, read-only).
+pub const ATTR_VIRTUAL: u32 = 32;
 
 /// One file system item as displayed in a view.
 #[derive(Clone, Debug)]
@@ -93,6 +95,11 @@ impl FileEntry {
     #[inline]
     pub fn is_hidden(&self) -> bool {
         self.attrs & ATTR_HIDDEN != 0
+    }
+
+    #[inline]
+    pub fn is_virtual(&self) -> bool {
+        self.attrs & ATTR_VIRTUAL != 0
     }
 
     #[inline]
@@ -246,6 +253,8 @@ pub enum Location {
     RecycleBin,
     Folder(PathBuf),
     Search { root: Box<Location>, query: String },
+    /// Inside an archive file: `inner` is the folder path in the archive ("" = root).
+    Archive { archive: PathBuf, inner: String },
 }
 
 impl Location {
@@ -286,6 +295,10 @@ impl Location {
             Location::Search { root, query } => {
                 format!("{} - {} {}", query, t("Search Results in"), root.title())
             }
+            Location::Archive { archive, inner } => match inner.rsplit('/').next().filter(|s| !s.is_empty()) {
+                Some(last) => last.to_string(),
+                None => util::file_name_of(archive),
+            },
         }
     }
 
@@ -308,6 +321,16 @@ impl Location {
                 None => Some(Location::ThisPc),
             },
             Location::Search { root, .. } => Some((**root).clone()),
+            Location::Archive { archive, inner } => {
+                if inner.is_empty() {
+                    archive.parent().map(|p| Location::Folder(p.to_path_buf()))
+                } else {
+                    Some(Location::Archive {
+                        archive: archive.clone(),
+                        inner: inner.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default(),
+                    })
+                }
+            }
             Location::Gallery | Location::ThisPc | Location::RecycleBin => Some(Location::Home),
             Location::Home => None,
         }
@@ -322,6 +345,7 @@ impl Location {
             Location::RecycleBin => "::recycle".into(),
             Location::Folder(p) => p.to_string_lossy().into_owned(),
             Location::Search { root, .. } => root.to_key(),
+            Location::Archive { archive, inner } => format!("::archive|{}|{}", archive.to_string_lossy(), inner),
         }
     }
 
@@ -331,6 +355,14 @@ impl Location {
             "::gallery" => Location::Gallery,
             "::thispc" => Location::ThisPc,
             "::recycle" => Location::RecycleBin,
+            p if p.starts_with("::archive|") => {
+                let rest = &p["::archive|".len()..];
+                let (a, inner) = rest.rsplit_once('|').unwrap_or((rest, ""));
+                Location::Archive {
+                    archive: PathBuf::from(a),
+                    inner: inner.to_string(),
+                }
+            }
             p => Location::Folder(PathBuf::from(p)),
         }
     }

@@ -63,6 +63,11 @@ pub enum AppEvent {
     },
     Preview(crate::preview::PreviewResult),
     Toast(String),
+    /// Index results for the Ctrl+K palette.
+    Quick {
+        req: u64,
+        entries: Vec<FileEntry>,
+    },
     Fonts(Vec<(String, Vec<u8>, u32)>),
 }
 

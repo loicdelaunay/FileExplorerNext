@@ -44,14 +44,24 @@ pub fn address_row(app: &mut App, ui: &mut Ui) {
     ui.add_space(8.0);
 
     let avail = ui.available_rect_before_wrap();
-    let search_w = (avail.width() * 0.28).clamp(180.0, 360.0);
+    // The breadcrumb bar takes the whole row; search lives in the Ctrl+F find
+    // bar and the Ctrl+K quick-search palette (button on the right).
     let bar = Rect::from_min_max(
         pos2(avail.min.x, avail.center().y - 18.0),
-        pos2(avail.max.x - search_w - 10.0, avail.center().y + 18.0),
+        pos2(avail.max.x - 46.0, avail.center().y + 18.0),
     );
-    let search = Rect::from_min_max(pos2(bar.max.x + 10.0, bar.min.y), pos2(avail.max.x, bar.max.y));
     breadcrumb_bar(app, ui, bar);
-    search_box(app, ui, search);
+    let btn = Rect::from_center_size(pos2(avail.max.x - 18.0, avail.center().y), vec2(36.0, 36.0));
+    let r = ui.put(btn, |ui: &mut Ui| {
+        widgets::icon_button_sized(ui, icons::ICON_SEARCH, 36.0, 20.0, &format!("{} (Ctrl+K)", t("Quick search")), true, app.palette.is_some())
+    });
+    if r.clicked() {
+        if app.palette.is_some() {
+            app.palette = None;
+        } else {
+            crate::ui::palette::open(app, "");
+        }
+    }
 }
 
 struct Segment {
@@ -71,6 +81,28 @@ fn segments(loc: &Location) -> Vec<Segment> {
                 label: format!("{} \"{}\"", t("Search Results in"), root.title()),
                 loc: loc.clone(),
             });
+            v
+        }
+        Location::Archive { archive, inner } => {
+            let mut v = match archive.parent() {
+                Some(p) => segments(&Location::Folder(p.to_path_buf())),
+                None => Vec::new(),
+            };
+            v.push(Segment {
+                label: util::file_name_of(archive),
+                loc: Location::Archive { archive: archive.clone(), inner: String::new() },
+            });
+            let mut acc = String::new();
+            for c in inner.split('/').filter(|c| !c.is_empty()) {
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(c);
+                v.push(Segment {
+                    label: c.to_string(),
+                    loc: Location::Archive { archive: archive.clone(), inner: acc.clone() },
+                });
+            }
             v
         }
         Location::Folder(path) => {
@@ -381,64 +413,6 @@ fn suggestions(text: &str, show_hidden: bool) -> Vec<String> {
         .collect()
 }
 
-fn search_box(app: &mut App, ui: &mut Ui, rect: Rect) {
-    let p = app.pal;
-    let ti = app.active;
-    let id = Id::unique(("search-box", app.tabs[ti].id));
-    let focused = ui.memory(|m| m.has_focus(id));
-    ui.painter().rect_filled(rect, 18, if focused { p.surface_lowest } else { p.surface_high });
-    if focused {
-        ui.painter().rect_stroke(rect, 18, Stroke::new(2.0, p.primary), StrokeKind::Inside);
-    }
-    icons::paint(ui.painter(), pos2(rect.min.x + 20.0, rect.center().y), icons::ICON_SEARCH, 18.0, p.on_surface_variant);
-    let has_text = !app.tabs[ti].search_text.is_empty();
-    let inner = Rect::from_min_max(
-        pos2(rect.min.x + 38.0, rect.min.y + 4.0),
-        pos2(rect.max.x - if has_text { 36.0 } else { 12.0 }, rect.max.y - 4.0),
-    );
-    let root_title = app.tabs[ti].loc.search_root().title();
-    let hint = format!("{} {}", t("Search in"), root_title);
-    let mut text = app.tabs[ti].search_text.clone();
-    let resp = ui.put(
-        inner,
-        TextEdit::singleline(&mut text)
-            .id(id)
-            .frame(egui::Frame::NONE)
-            .hint_text(egui::RichText::new(hint).color(p.on_surface_variant))
-            .font(theme::body(13.5))
-            .text_color(p.on_surface)
-            .align(egui::Align2::LEFT_CENTER)
-            .desired_width(inner.width()),
-    );
-    if app.focus_search {
-        app.focus_search = false;
-        resp.request_focus();
-    }
-    if resp.changed() {
-        app.tabs[ti].search_text = text.clone();
-        app.tabs[ti].search_changed = Some(std::time::Instant::now());
-    }
-    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        app.tabs[ti].search_changed = None;
-        app.cmds.push(Cmd::Search(text.clone()));
-    }
-    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.tabs[ti].search_text.clear();
-        app.tabs[ti].search_changed = None;
-        app.cmds.push(Cmd::Search(String::new()));
-        resp.surrender_focus();
-    }
-    if has_text {
-        let cr = Rect::from_center_size(pos2(rect.max.x - 20.0, rect.center().y), vec2(28.0, 28.0));
-        let r = ui.put(cr, |ui: &mut Ui| widgets::icon_button_sized(ui, icons::ICON_CLOSE, 28.0, 16.0, "", true, false));
-        if r.clicked() {
-            app.tabs[ti].search_text.clear();
-            app.tabs[ti].search_changed = None;
-            app.cmds.push(Cmd::Search(String::new()));
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 
 pub fn command_bar(app: &mut App, ui: &mut Ui) {
@@ -487,6 +461,19 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
         if widgets::icon_button(ui, icons::ICON_DELETE, t("Delete"), has_sel).clicked() {
             app.cmds.push(Cmd::Delete { permanent: true });
         }
+    } else if let Location::Archive { archive, .. } = &loc {
+        // Archives are read-only: extract, copy out.
+        let r = widgets::pill_button(ui, Some(icons::ICON_UNARCHIVE), t("Extract all"), false, true, widgets::Variant::Tonal);
+        if r.clicked() {
+            app.cmds.push(Cmd::ExtractAll(archive.clone()));
+        }
+        widgets::vsep(ui, h);
+        if widgets::icon_button(ui, icons::ICON_CONTENT_COPY, &format!("{} (Ctrl+C)", t("Copy")), has_sel).clicked() {
+            app.cmds.push(Cmd::Copy);
+        }
+        if widgets::icon_button(ui, icons::ICON_LINK, &format!("{} (Ctrl+Shift+C)", t("Copy as path")), has_sel).clicked() {
+            app.cmds.push(Cmd::CopyPath);
+        }
     } else {
         let new_resp = widgets::pill_button(ui, Some(icons::ICON_ADD), t("New"), true, loc.target_dir().is_some(), widgets::Variant::Tonal);
         egui::Popup::menu(&new_resp).show(|ui| menus::new_menu(app, ui));
@@ -508,6 +495,18 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
         }
         if widgets::icon_button(ui, icons::ICON_DELETE, &format!("{} (Del)", t("Delete")), has_sel).clicked() {
             app.cmds.push(Cmd::Delete { permanent: false });
+        }
+        // Like Explorer: "Extract all" appears when an archive is selected.
+        let sel_archive = app
+            .tab()
+            .single_selected()
+            .filter(|e| !e.is_dir && crate::archive::is_archive(&e.path))
+            .map(|e| e.path.clone());
+        if let Some(a) = sel_archive {
+            widgets::vsep(ui, h);
+            if widgets::text_button(ui, Some(icons::ICON_UNARCHIVE), t("Extract all"), false, true).clicked() {
+                app.cmds.push(Cmd::ExtractAll(a));
+            }
         }
     }
     widgets::vsep(ui, h);

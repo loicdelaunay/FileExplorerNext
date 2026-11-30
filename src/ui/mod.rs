@@ -2,11 +2,14 @@
 
 pub mod content;
 pub mod dialogs;
+pub mod favbar;
+pub mod findbar;
 pub mod fonts;
 pub mod icons;
 pub mod menus;
 pub mod navpane;
 pub mod pages;
+pub mod palette;
 pub mod sidepane;
 pub mod statusbar;
 pub mod theme;
@@ -57,6 +60,14 @@ pub fn root(app: &mut App, ui: &mut Ui) {
             app.mark_settings_dirty();
         }
     }
+    if app.s.fav_bar && !app.s.favorites.is_empty() {
+        Panel::right("favbar")
+            .exact_size(favbar::WIDTH)
+            .resizable(false)
+            .frame(Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 2, top: 6, bottom: 0 }))
+            .show_separator_line(false)
+            .show(ui, |ui| favbar::show(app, ui));
+    }
     if app.s.preview_pane || app.s.details_pane {
         let r = Panel::right("sidepane")
             .resizable(true)
@@ -71,7 +82,7 @@ pub fn root(app: &mut App, ui: &mut Ui) {
             app.mark_settings_dirty();
         }
     }
-    let right = if app.s.preview_pane || app.s.details_pane { 8 } else { 10 };
+    let right = if app.s.preview_pane || app.s.details_pane || (app.s.fav_bar && !app.s.favorites.is_empty()) { 6 } else { 10 };
     CentralPanel::default()
         .frame(Frame::NONE.fill(p.bg).inner_margin(Margin {
             left: if app.s.nav_pane { 4 } else { 10 },
@@ -90,5 +101,6 @@ pub fn root(app: &mut App, ui: &mut Ui) {
             child.set_clip_rect(r.shrink(1.0));
             content::ctrl_wheel(app, &child);
             content::show(app, &mut child);
+            findbar::show(app, ui.ctx(), r);
         });
 }

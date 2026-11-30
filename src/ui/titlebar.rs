@@ -18,6 +18,7 @@ pub fn location_icon(loc: &Location) -> (Icon, Option<Color32>) {
         Location::ThisPc => (icons::filled(icons::ICON_COMPUTER), Some(p.primary)),
         Location::RecycleBin => (icons::filled(icons::ICON_DELETE), Some(p.on_surface_variant)),
         Location::Search { .. } => (icons::ICON_SEARCH, Some(p.on_surface_variant)),
+        Location::Archive { .. } => (icons::filled(icons::ICON_FOLDER_ZIP), Some(p.folder_dark)),
         Location::Folder(path) => {
             if let Some(k) = crate::fs::known::kind_of(path) {
                 (icons::known_icon(k), Some(icons::known_color(k, &p)))

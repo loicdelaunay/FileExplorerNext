@@ -133,6 +133,18 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 });
             }
+            Dialog::EditFavorite(idx) => {
+                ui.set_width(460.0);
+                title(ui, Some(icons::ICON_STAR), t("Customize favorite"));
+                if !crate::ui::favbar::edit_ui(app, ui, *idx) {
+                    keep = false;
+                }
+                buttons_right(ui, |ui| {
+                    if widgets::filled_button(ui, t("Close")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        keep = false;
+                    }
+                });
+            }
             Dialog::Shortcuts => {
                 ui.set_width(520.0);
                 title(ui, Some(icons::ICON_KEYBOARD), t("Keyboard shortcuts"));
@@ -433,7 +445,9 @@ fn shortcuts(ui: &mut Ui) {
         ("Backspace", "Back"),
         ("F5", "Refresh"),
         ("Ctrl+L, Alt+D, F4", "Address bar"),
-        ("Ctrl+F, Ctrl+E, F3", "Search"),
+        ("Ctrl+F, F3", "Find in this folder"),
+        ("Ctrl+K, Ctrl+P", "Quick search"),
+        ("Ctrl+Shift+P", "Commands"),
         ("Ctrl+Shift+N", "New folder"),
         ("F2", "Rename"),
         ("Del / Shift+Del", "Delete / Delete permanently"),
@@ -463,7 +477,8 @@ fn t_dyn(s: &str) -> String {
             let known: &[&'static str] = &[
                 "New tab", "Close tab", "Back", "Forward", "Up", "Refresh", "Search", "New folder", "Rename", "Delete",
                 "Delete permanently", "Copy", "Cut", "Paste", "Copy as path", "Undo", "Select all", "Properties",
-                "Preview pane", "Details pane", "View", "Open in new window",
+                "Preview pane", "Details pane", "View", "Open in new window", "Find in this folder", "Quick search",
+                "Commands",
             ];
             known
                 .iter()

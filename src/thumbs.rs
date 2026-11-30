@@ -101,7 +101,7 @@ pub fn init() {
 
 /// How (and whether) this entry gets a thumbnail.
 fn mode_for(e: &FileEntry, system_icons: bool) -> Option<(ThumbKey, Mode)> {
-    if e.is_dir {
+    if e.is_dir || e.is_virtual() {
         return None;
     }
     let shell = crate::platform::supports_shell_images();

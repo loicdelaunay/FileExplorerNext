@@ -41,7 +41,10 @@ accompagne chaque exe.
 
 - **Onglets** dans la barre de titre (Ctrl+T, Ctrl+W, Ctrl+Tab, clic milieu pour fermer, menu contextuel), boutons fenêtre, déplacement / redimensionnement / double-clic pour agrandir.
 - **Barre d'adresse** en fil d'Ariane : segments cliquables, chevrons ouvrant la liste des sous-dossiers, mode saisie (clic, Ctrl+L, Alt+D, F4) avec auto-complétion (Tab), variables `%USERPROFILE%`, `~`.
-- **Recherche** dans le dossier courant (Ctrl+F / Ctrl+E / F3), au fil de la frappe.
+- **Ctrl+F — rechercher dans la page** : barre flottante en haut à droite de la vue, qui filtre instantanément les éléments affichés (testé sur 50 000 fichiers) ; Entrée / Maj+Entrée passent d'un résultat à l'autre, Échap ferme.
+- **Ctrl+K — recherche rapide partout, à la VS Code** (aussi Ctrl+P, ou l'icône loupe) : palette flottante qui cherche en même temps dans l'index (tous les emplacements indexés, résultats classés), les emplacements, favoris et lecteurs, le dossier courant et les fichiers récents ; propose aussi la recherche récursive dans le dossier courant et l'accès direct à un chemin tapé. Préfixe `>` (ou Ctrl+Maj+P) pour les **commandes** (thème, volets, vues, nouvel onglet…). ↑↓ pour naviguer, Entrée pour ouvrir, Ctrl+Entrée pour ouvrir l'emplacement.
+- **Barre de favoris** à droite (rail de navigation Material) : clic droit sur un fichier ou un dossier → *Ajouter aux favoris*. Chaque favori se personnalise (clic droit → *Personnaliser…*) : nom, **couleur** (12 teintes) et **icône** (42 icônes). Réordonnable, dépôt de fichiers sur un favori dossier, bouton « + » pour le dossier courant, masquable (Afficher → Afficher → Barre de favoris).
+- **Archives ouvertes comme des dossiers** : `.zip` (et `.jar`, `.cbz`, `.epub`, `.apk`), `.7z`, `.tar`, `.tar.gz` / `.tgz`. Double-clic pour entrer dedans, navigation dans les sous-dossiers (table des matières mise en cache), ouverture d'un fichier (extrait à la volée dans un dossier temporaire), copier / glisser-déposer vers un dossier pour extraire, **Extraire tout** (bouton de la barre de commandes ou clic droit sur l'archive), avec progression. Lecture seule : pas de suppression ni de renommage à l'intérieur.
 - **Barre de commandes** : Nouveau (dossier, document texte), Couper, Copier, Coller, Renommer, Copier en tant que chemin, Supprimer, Trier, Afficher, « … » (Annuler, Épingler, Sélectionner tout / rien / inverser, Ouvrir dans le Terminal, Propriétés, Options).
 - **Volet de navigation** : Accueil, Galerie, Accès rapide (épinglés), arborescence de Ce PC et des lecteurs (chargée de façon asynchrone), Corbeille.
 - **8 modes d'affichage** : Très grandes / Grandes / Moyennes / Petites icônes, Liste, Détails, Mosaïques, Contenu (Ctrl+Maj+1…8, Ctrl+molette). Vue mémorisée **par dossier**.
@@ -107,6 +110,7 @@ src/
 │   ├── watcher.rs     surveillance des dossiers affichés
 │   ├── drives.rs      lecteurs (thread dédié : un lecteur réseau peut bloquer)
 │   └── known.rs       dossiers connus (Bureau, Téléchargements…)
+├── archive.rs         archives (zip, 7z, tar, tar.gz) : table des matières en cache, extraction
 ├── index.rs           index de recherche en mémoire, persisté dans SQLite
 ├── search.rs          analyse des requêtes, recherche indexée ou en direct
 ├── thumbs.rs          service de miniatures (LIFO, générations, LRU GPU, cache SQLite)

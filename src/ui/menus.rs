@@ -94,6 +94,9 @@ pub fn show_submenu(app: &mut App, ui: &mut Ui) {
     if menu_check(ui, app.s.preview_pane, t("Preview pane"), Some("Alt+P")).clicked() {
         app.cmds.push(Cmd::TogglePreview);
     }
+    if menu_check(ui, app.s.fav_bar, t("Favorites bar"), None).clicked() {
+        app.cmds.push(Cmd::ToggleFavBar);
+    }
     menu_separator(ui);
     if menu_check(ui, app.s.checkboxes, t("Item check boxes"), None).clicked() {
         app.cmds.push(Cmd::ToggleCheckboxes);
@@ -215,6 +218,30 @@ pub fn item_menu(app: &mut App, ui: &mut Ui) {
     let first = sel[0].clone();
     let all_dirs = sel.iter().all(|e| e.is_dir);
     let in_search = tab.loc.is_search() || matches!(tab.loc, Location::Gallery);
+    if let Location::Archive { archive, .. } = tab.loc.clone() {
+        // Inside an archive: read-only actions.
+        if menu_item(ui, Some(icons::ICON_OPEN_IN_NEW), t("Open"), Some("Enter"), true).clicked() {
+            app.cmds.push(Cmd::OpenSelected { new_tab: false });
+        }
+        if all_dirs && menu_item(ui, Some(icons::ICON_TAB), t("Open in new tab"), None, true).clicked() {
+            app.cmds.push(Cmd::OpenSelected { new_tab: true });
+        }
+        menu_separator(ui);
+        if menu_item(ui, Some(icons::ICON_CONTENT_COPY), t("Copy"), Some("Ctrl+C"), true).clicked() {
+            app.cmds.push(Cmd::Copy);
+        }
+        if menu_item(ui, Some(icons::ICON_LINK), t("Copy as path"), Some("Ctrl+Shift+C"), true).clicked() {
+            app.cmds.push(Cmd::CopyPath);
+        }
+        menu_separator(ui);
+        if menu_item(ui, Some(icons::ICON_UNARCHIVE), t("Extract all"), None, true).clicked() {
+            app.cmds.push(Cmd::ExtractAll(archive));
+        }
+        if menu_item(ui, Some(icons::ICON_INFO), t("Properties"), Some("Alt+Enter"), true).clicked() {
+            app.cmds.push(Cmd::Properties(sel.iter().map(|e| e.path.clone()).collect()));
+        }
+        return;
+    }
     quick_row(app, ui, single);
 
     if menu_item(ui, Some(icons::ICON_OPEN_IN_NEW), t("Open"), Some("Enter"), true).clicked() {
@@ -238,6 +265,10 @@ pub fn item_menu(app: &mut App, ui: &mut Ui) {
     if in_search && single && menu_item(ui, Some(icons::ICON_FOLDER_OPEN), t("Open file location"), None, true).clicked() {
         app.cmds.push(Cmd::OpenLocation(first.path.clone()));
     }
+    if single && !first.is_dir && crate::archive::is_archive(&first.path)
+        && menu_item(ui, Some(icons::ICON_UNARCHIVE), t("Extract all"), None, true).clicked() {
+            app.cmds.push(Cmd::ExtractAll(first.path.clone()));
+        }
     menu_separator(ui);
     if single && first.is_dir {
         let pinned = app.pins.iter().any(|x| crate::util::paths_equal(x, &first.path));
@@ -256,6 +287,10 @@ pub fn item_menu(app: &mut App, ui: &mut Ui) {
             app.cmds.push(Cmd::OpenTerminal(first.path.clone()));
         }
         menu_separator(ui);
+    }
+    let fav_paths: Vec<std::path::PathBuf> = sel.iter().map(|e| e.path.clone()).collect();
+    if menu_item(ui, Some(icons::ICON_STAR), t("Add to favorites"), None, true).clicked() {
+        app.cmds.push(Cmd::AddFavorites(fav_paths));
     }
     if menu_item(ui, Some(icons::ICON_INFO), t("Properties"), Some("Alt+Enter"), true).clicked() {
         app.cmds.push(Cmd::Properties(sel.iter().map(|e| e.path.clone()).collect()));
@@ -305,6 +340,12 @@ pub fn background_menu(app: &mut App, ui: &mut Ui) {
         let pinned = app.pins.iter().any(|x| crate::util::paths_equal(x, &dir));
         if !pinned && menu_item(ui, Some(icons::ICON_PUSH_PIN), t("Pin to Quick access"), None, true).clicked() {
             app.cmds.push(Cmd::Pin(dir.clone()));
+        }
+        if menu_item(ui, Some(icons::ICON_STAR), t("Add current folder to favorites"), None, true).clicked() {
+            app.cmds.push(Cmd::AddFavorite(dir.clone()));
+        }
+        if menu_item(ui, Some(icons::ICON_FILTER_LIST), t("Find in this folder"), Some("Ctrl+F"), true).clicked() {
+            app.cmds.push(Cmd::Find);
         }
         if menu_item(ui, Some(icons::ICON_INFO), t("Properties"), None, true).clicked() {
             app.cmds.push(Cmd::Properties(vec![dir]));

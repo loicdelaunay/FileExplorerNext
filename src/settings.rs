@@ -62,6 +62,15 @@ impl Default for Columns {
     }
 }
 
+/// An entry of the favorites bar.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Favorite {
+    pub path: PathBuf,
+    pub label: String,
+    pub icon: String,
+    pub color: [u8; 3],
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -92,6 +101,8 @@ pub struct Settings {
     pub tabs: Vec<String>,
     pub active_tab: usize,
     pub restore_tabs: bool,
+    pub favorites: Vec<Favorite>,
+    pub fav_bar: bool,
 }
 
 impl Default for Settings {
@@ -128,6 +139,8 @@ impl Default for Settings {
             tabs: Vec::new(),
             active_tab: 0,
             restore_tabs: true,
+            favorites: Vec::new(),
+            fav_bar: true,
         }
     }
 }

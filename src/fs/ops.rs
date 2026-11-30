@@ -60,6 +60,8 @@ pub enum Op {
     Delete { paths: Vec<PathBuf>, permanent: bool },
     Restore(Vec<trash::TrashItem>),
     Purge(Vec<trash::TrashItem>),
+    /// Extract a whole archive into `dest` ("Extract all").
+    Extract { archive: PathBuf, dest: PathBuf },
 }
 
 pub fn start(op: Op) {
@@ -73,6 +75,7 @@ pub fn start(op: Op) {
         ),
         Op::Restore(items) => (OpKind::Restore, format!("{} {}", t("Restoring"), items.len()), items.len()),
         Op::Purge(items) => (OpKind::Purge, t("Emptying Recycle Bin").to_string(), items.len()),
+        Op::Extract { archive, .. } => (OpKind::Copy, format!("{} \"{}\"", t("Extracting"), util::file_name_of(archive)), 1),
     };
     let state = Arc::new(Mutex::new(OpState {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -120,8 +123,40 @@ type OpResult = Result<(Vec<PathBuf>, Vec<PathBuf>), (String, Vec<PathBuf>)>;
 
 fn run(op: Op, st: &OpHandle) -> OpResult {
     match op {
+        Op::Copy { srcs, dest } | Op::Move { srcs, dest }
+            if srcs.iter().any(|p| crate::archive::split_virtual(p).is_some()) =>
+        {
+            // Copying out of an archive = extraction (archives are read-only).
+            let (virt, real): (Vec<PathBuf>, Vec<PathBuf>) =
+                srcs.into_iter().partition(|p| crate::archive::split_virtual(p).is_some());
+            let mut created = extract_members(&virt, &dest, st).map_err(|e| (e, vec![dest.clone()]))?;
+            if !real.is_empty() {
+                let (_, more) = transfer(real, dest.clone(), false, st)?;
+                created.extend(more);
+            }
+            Ok((vec![dest], created))
+        }
         Op::Copy { srcs, dest } => transfer(srcs, dest, false, st),
         Op::Move { srcs, dest } => transfer(srcs, dest, true, st),
+        Op::Extract { archive, dest } => {
+            let cancel = st.lock().cancel.clone();
+            {
+                let mut s = st.lock();
+                s.total_bytes = crate::archive::total_size(&archive, &[String::new()]);
+                s.scanning = false;
+            }
+            let refresh = vec![dest.parent().map(Path::to_path_buf).unwrap_or_else(|| dest.clone())];
+            std::fs::create_dir_all(&dest).map_err(|e| (e.to_string(), refresh.clone()))?;
+            crate::archive::extract(&archive, &[(String::new(), dest.clone())], &cancel, |n, name| {
+                let mut s = st.lock();
+                s.done_bytes += n;
+                if s.current != name {
+                    s.current = name.to_string();
+                }
+            })
+            .map_err(|e| (e, refresh.clone()))?;
+            Ok((refresh, vec![dest]))
+        }
         Op::Delete { paths, permanent } => {
             let refresh: Vec<PathBuf> = parents(&paths);
             if permanent {
@@ -199,6 +234,64 @@ impl Ctx<'_> {
             Err(_) => ConflictChoice::Cancel,
         }
     }
+}
+
+/// Extracts archive members (virtual paths) into `dest`, with conflict prompts.
+fn extract_members(paths: &[PathBuf], dest: &Path, st: &OpHandle) -> Result<Vec<PathBuf>, String> {
+    let cancel = st.lock().cancel.clone();
+    let mut groups: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    for p in paths {
+        if let Some((archive, inner)) = crate::archive::split_virtual(p) {
+            match groups.iter_mut().find(|(a, _)| *a == archive) {
+                Some((_, v)) => v.push(inner),
+                None => groups.push((archive, vec![inner])),
+            }
+        }
+    }
+    {
+        let mut s = st.lock();
+        s.total_bytes = groups.iter().map(|(a, i)| crate::archive::total_size(a, i)).sum();
+        s.total_items = paths.len() as u64;
+        s.scanning = false;
+    }
+    let mut ctx = Ctx {
+        st,
+        cancel: cancel.clone(),
+        remembered: None,
+        created: Vec::new(),
+    };
+    for (archive, inners) in groups {
+        let mut items = Vec::new();
+        for inner in inners {
+            let name = inner.rsplit('/').next().unwrap_or(&inner).to_string();
+            let mut dst = dest.join(&name);
+            if dst.exists() {
+                let src = crate::archive::virtual_path(&archive, &inner);
+                match ctx.resolve(&src, &dst) {
+                    ConflictChoice::Replace => {}
+                    ConflictChoice::Skip => continue,
+                    ConflictChoice::KeepBoth => dst = util::unique_path(dest, &name, dst.is_dir(), false),
+                    ConflictChoice::Cancel => return Ok(ctx.created),
+                }
+            }
+            items.push((inner, dst));
+        }
+        if items.is_empty() {
+            continue;
+        }
+        let made = crate::archive::extract(&archive, &items, &cancel, |n, name| {
+            let mut s = st.lock();
+            s.done_bytes += n;
+            if s.current != name {
+                s.current = name.to_string();
+            }
+        })?;
+        ctx.created.extend(made);
+    }
+    if !ctx.created.is_empty() {
+        undo_push(UndoAction::Created(ctx.created.clone()));
+    }
+    Ok(ctx.created)
 }
 
 fn transfer(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, st: &OpHandle) -> OpResult {

@@ -9,6 +9,7 @@
 #![allow(dead_code)]
 
 mod app;
+mod archive;
 mod db;
 mod events;
 mod fs;
@@ -59,6 +60,7 @@ impl eframe::App for Shell {
 
         ui::root(app, ui);
         ui::dialogs::show(app, &ctx);
+        ui::palette::show(app, &ctx);
         ui::dialogs::progress(app, &ctx);
         ui::dialogs::toasts(app, &ctx);
         ui::dialogs::drag_ghost(app, &ctx);

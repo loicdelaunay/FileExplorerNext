@@ -63,6 +63,7 @@ pub enum Dialog {
     Properties(PropsState),
     Options,
     Shortcuts,
+    EditFavorite(usize),
 }
 
 pub struct ConflictUi {
@@ -136,6 +137,12 @@ pub enum Cmd {
     Drop { paths: Vec<PathBuf>, dest: PathBuf, copy: bool },
     ExpandTree(PathBuf),
     RemoveRecent(String),
+    ExtractAll(PathBuf),
+    Find,
+    ToggleFavBar,
+    AddFavorite(PathBuf),
+    AddFavorites(Vec<PathBuf>),
+    RemoveFavorite(usize),
     ClearRecent,
     Toast(String),
 }
@@ -167,6 +174,7 @@ pub struct App {
     pub started: Instant,
     pub first_frame_done: bool,
     pub drop_hover_target: Option<PathBuf>,
+    pub palette: Option<crate::ui::palette::PaletteState>,
 }
 
 static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
@@ -219,6 +227,7 @@ impl App {
             started: Instant::now(),
             first_frame_done: false,
             drop_hover_target: None,
+            palette: None,
         };
         app.apply_theme(ctx);
 
@@ -473,6 +482,20 @@ impl App {
             Location::ThisPc => {
                 crate::fs::drives::refresh_async();
             }
+            Location::Archive { archive, inner } => {
+                t.loading = true;
+                let (archive, inner) = (archive.clone(), inner.clone());
+                std::thread::Builder::new()
+                    .name("archive-list".into())
+                    .spawn(move || match crate::archive::list(&archive, &inner) {
+                        Ok(entries) => {
+                            crate::events::emit(AppEvent::ListBatch { tab, req, entries });
+                            crate::events::emit(AppEvent::ListDone { tab, req, error: None });
+                        }
+                        Err(e) => crate::events::emit(AppEvent::ListDone { tab, req, error: Some(e) }),
+                    })
+                    .ok();
+            }
         }
         if ti == self.active {
             crate::thumbs::new_generation();
@@ -573,13 +596,45 @@ impl App {
                 self.dialog = Some(self.make_props(vec![e.path.clone()], Some(e)));
                 return;
             }
-            if e.is_dir {
+            // Archive members and archive files are browsed like folders.
+            let target = if e.is_virtual() {
+                match &self.tabs[ti].loc {
+                    Location::Archive { archive, inner } => {
+                        let child = if inner.is_empty() { e.name.to_string() } else { format!("{inner}/{}", e.name) };
+                        Some((archive.clone(), child))
+                    }
+                    _ => crate::archive::split_virtual(&e.path),
+                }
+            } else {
+                None
+            };
+            let folder_loc = if let Some((archive, inner)) = &target {
+                e.is_dir.then(|| Location::Archive { archive: archive.clone(), inner: inner.clone() })
+            } else if e.is_dir {
+                Some(Location::Folder(e.path.clone()))
+            } else if crate::archive::is_archive(&e.path) {
+                Some(Location::Archive { archive: e.path.clone(), inner: String::new() })
+            } else {
+                None
+            };
+            if let Some(loc) = folder_loc {
                 if new_tab || navigated {
-                    self.open_tab(Location::Folder(e.path.clone()), false);
+                    self.open_tab(loc, false);
                 } else {
                     navigated = true;
-                    self.navigate(ti, Location::Folder(e.path.clone()), true);
+                    self.navigate(ti, loc, true);
                 }
+            } else if let Some((archive, inner)) = target {
+                // Extract to a temporary folder, then open with the default app.
+                self.toast(format!("{} {}…", t("Extracting"), e.name));
+                std::thread::spawn(move || match crate::archive::extract_temp(&archive, &inner) {
+                    Ok(p) => {
+                        if let Err(err) = crate::platform::open_path(&p) {
+                            crate::events::emit(AppEvent::Toast(err));
+                        }
+                    }
+                    Err(err) => crate::events::emit(AppEvent::Toast(err)),
+                });
             } else {
                 self.open_file(&e.path);
             }
@@ -622,7 +677,7 @@ impl App {
         if !(self.s.preview_pane || self.s.details_pane) {
             return;
         }
-        let sel = self.tab().single_selected().cloned();
+        let sel = self.tab().single_selected().cloned().filter(|e| !e.is_virtual());
         let path = sel.as_ref().filter(|e| !e.is_dir).map(|e| e.path.clone());
         if path == self.preview.path {
             return;
@@ -814,6 +869,7 @@ impl App {
                     }
                 }
                 AppEvent::Toast(s) => self.toast(s),
+                AppEvent::Quick { req, entries } => crate::ui::palette::on_results(self, req, entries),
                 AppEvent::Fonts(list) => crate::ui::fonts::add_fallbacks(ctx, list),
             }
         }
@@ -986,7 +1042,13 @@ impl App {
                 self.open_entries(ti, idxs, new_tab);
             }
             Cmd::OpenPath(p) => {
-                if p.is_dir() {
+                if let Some((archive, inner)) = crate::archive::split_virtual(&p) {
+                    let parent = inner.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
+                    self.navigate(ti, Location::Archive { archive, inner: parent }, true);
+                    self.tabs[ti].select_after_load = vec![p];
+                } else if crate::archive::is_archive(&p) && p.is_file() {
+                    self.navigate(ti, Location::Archive { archive: p, inner: String::new() }, true);
+                } else if p.is_dir() {
                     self.navigate(ti, Location::Folder(p), true);
                 } else {
                     self.open_file(&p);
@@ -1013,12 +1075,16 @@ impl App {
                 }
             }
             Cmd::Cut | Cmd::Copy => {
-                let cut = matches!(cmd, Cmd::Cut);
+                // Archive members are read-only: "cut" behaves like "copy".
+                let in_archive = matches!(self.tab().loc, Location::Archive { .. });
+                let cut = matches!(cmd, Cmd::Cut) && !in_archive;
                 let paths = self.tab().selected_paths();
                 if paths.is_empty() || matches!(self.tab().loc, Location::RecycleBin) {
                     return;
                 }
-                crate::platform::set_clipboard_files(&paths, cut);
+                if !in_archive {
+                    crate::platform::set_clipboard_files(&paths, cut);
+                }
                 self.clip = Some(Clip { paths, cut });
             }
             Cmd::Paste => {
@@ -1045,6 +1111,9 @@ impl App {
                 }
             }
             Cmd::Delete { permanent } => {
+                if matches!(self.tab().loc, Location::Archive { .. }) {
+                    return;
+                }
                 if matches!(self.tab().loc, Location::RecycleBin) {
                     if self.tab().sel_count > 0 {
                         self.dialog = Some(Dialog::ConfirmPurge { all: false });
@@ -1077,7 +1146,7 @@ impl App {
             }
             Cmd::Rename => {
                 let t = self.tab_mut();
-                if matches!(t.loc, Location::RecycleBin) {
+                if matches!(t.loc, Location::RecycleBin | Location::Archive { .. }) {
                     return;
                 }
                 let idx = t
@@ -1141,7 +1210,7 @@ impl App {
                 }
                 if paths.len() == 1
                     && crate::platform::has_native_properties()
-                    && !matches!(self.tab().loc, Location::RecycleBin)
+                    && !matches!(self.tab().loc, Location::RecycleBin | Location::Archive { .. })
                     && crate::platform::show_properties(&paths[0])
                 {
                     return;
@@ -1316,6 +1385,8 @@ impl App {
                 }
             }
             Cmd::Drop { paths, dest, copy } => {
+                // Dragging out of an archive always copies (extracts).
+                let copy = copy || paths.iter().any(|p| crate::archive::split_virtual(p).is_some());
                 let paths: Vec<PathBuf> = paths
                     .into_iter()
                     .filter(|p| !util::paths_equal(p, &dest) && !p.parent().is_some_and(|pp| util::paths_equal(pp, &dest) && !copy))
@@ -1346,6 +1417,31 @@ impl App {
                 self.recent.clear();
             }
             Cmd::Toast(s) => self.toast(s),
+            Cmd::Find => {
+                if !matches!(self.tab().loc, Location::Home | Location::ThisPc) {
+                    let t = self.tab_mut();
+                    if t.find.is_none() {
+                        t.find = Some(String::new());
+                    }
+                    t.find_focus = true;
+                }
+            }
+            Cmd::ToggleFavBar => {
+                self.s.fav_bar = !self.s.fav_bar;
+                self.mark_settings_dirty();
+            }
+            Cmd::AddFavorite(p) => crate::ui::favbar::add(self, vec![p]),
+            Cmd::AddFavorites(ps) => crate::ui::favbar::add(self, ps),
+            Cmd::RemoveFavorite(i) => {
+                if i < self.s.favorites.len() {
+                    self.s.favorites.remove(i);
+                    self.mark_settings_dirty();
+                }
+            }
+            Cmd::ExtractAll(archive) => {
+                let dest = crate::archive::default_extract_dir(&archive);
+                ops::start(Op::Extract { archive, dest });
+            }
         }
     }
 
@@ -1363,7 +1459,12 @@ impl App {
 
     fn paste_into(&mut self, dir: PathBuf) {
         // System clipboard first (files copied in Windows Explorer), then ours.
-        let (paths, cut) = match crate::platform::get_clipboard_files() {
+        let internal_virtual = self
+            .clip
+            .as_ref()
+            .is_some_and(|c| c.paths.iter().any(|p| crate::archive::split_virtual(p).is_some()));
+        let system = if internal_virtual { None } else { crate::platform::get_clipboard_files() };
+        let (paths, cut) = match system {
             Some((p, cut)) if !p.is_empty() => (p, cut),
             _ => match &self.clip {
                 Some(c) => (c.paths.clone(), c.cut),
@@ -1408,7 +1509,9 @@ impl App {
             .as_ref()
             .filter(|e| crate::model::FileKind::from_ext(&e.ext) == crate::model::FileKind::Image)
             .and_then(|e| crate::imaging::dimensions(&e.path));
-        let in_trash = entry.as_ref().is_some_and(|e| e.extra.as_ref().is_some_and(|x| x.trash_id.is_some()));
+        let in_trash = entry.as_ref().is_some_and(|e| {
+            e.is_virtual() || e.extra.as_ref().is_some_and(|x| x.trash_id.is_some())
+        });
         if !in_trash {
             let ps = paths.clone();
             let c = cancel.clone();
@@ -1483,6 +1586,22 @@ impl App {
         if modal {
             return;
         }
+        // Ctrl+K (also Ctrl+P / Ctrl+E): quick search palette, VS Code style.
+        if consume(sc(ctrl, Key::K)) || consume(sc(ctrl, Key::P)) || consume(sc(ctrl, Key::E)) {
+            if self.palette.is_some() {
+                self.palette = None;
+            } else {
+                crate::ui::palette::open(self, "");
+            }
+            return;
+        }
+        if consume(sc(ctrl_shift, Key::P)) {
+            crate::ui::palette::open(self, ">");
+            return;
+        }
+        if self.palette.is_some() {
+            return;
+        }
         // Mouse back/forward buttons.
         let (b1, b2) = ctx.input(|i| {
             (
@@ -1538,8 +1657,8 @@ impl App {
             );
             t.address_focus_pending = true;
         }
-        if consume(sc(ctrl, Key::F)) || consume(sc(ctrl, Key::E)) || consume(sc(none, Key::F3)) {
-            self.focus_search = true;
+        if consume(sc(ctrl, Key::F)) || consume(sc(none, Key::F3)) {
+            self.cmds.push(Cmd::Find);
         }
         if consume(sc(alt, Key::P)) {
             self.cmds.push(Cmd::TogglePreview);

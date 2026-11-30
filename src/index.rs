@@ -453,3 +453,59 @@ pub fn search(
     hits.truncate(limit);
     Some(hits.par_iter().map(|&i| idx.entry(i)).collect())
 }
+
+/// Quick-open search over every indexed root (Ctrl+K palette): results are
+/// ranked like an editor's "go to file" (exact name, then prefix, then word
+/// start, then substring; shorter names and shallower paths first).
+pub fn quick(query: &str, limit: usize) -> Vec<FileEntry> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let matcher = Matcher::parse(&q);
+    if matcher.is_empty() {
+        return Vec::new();
+    }
+    let first = q.split_whitespace().next().unwrap_or("").to_string();
+    let roots: Vec<Arc<RootIndex>> = global().roots.read().clone();
+    let mut scored: Vec<(u32, usize, usize, Arc<RootIndex>, u32)> = Vec::new();
+    for idx in roots {
+        let hits: Vec<(u32, usize, u32)> = idx
+            .nodes
+            .par_iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(i, n)| {
+                let ln = idx.lname(n);
+                if !matcher.matches(ln, n.flags & F_DIR != 0) {
+                    return None;
+                }
+                let class = if ln == first {
+                    0
+                } else if ln.starts_with(first.as_str()) {
+                    1
+                } else if ln
+                    .match_indices(first.as_str())
+                    .any(|(p, _)| p > 0 && !ln.as_bytes()[p - 1].is_ascii_alphanumeric())
+                {
+                    2
+                } else {
+                    3
+                };
+                Some((class, ln.len(), i as u32))
+            })
+            .collect();
+        for (class, len, i) in hits {
+            let mut depth = 0usize;
+            let mut cur = idx.nodes[i as usize].parent;
+            while cur != NO_PARENT && cur != 0 && depth < 64 {
+                depth += 1;
+                cur = idx.nodes[cur as usize].parent;
+            }
+            scored.push((class, len, depth, idx.clone(), i));
+        }
+    }
+    scored.sort_by_key(|a| (a.0, a.2, a.1));
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, _, _, idx, i)| idx.entry(i)).collect()
+}

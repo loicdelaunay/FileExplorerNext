@@ -353,7 +353,6 @@ fn is_drop_target(ui: &Ui, resp: &Response, e: &FileEntry) -> bool {
 /// Background: click to deselect, marquee selection, context menu, drops.
 fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
     let ti = app.active;
-    let p = app.pal;
     let origin = geo.origin();
     let mods = ui.input(|i| i.modifiers);
     if bg.clicked() || bg.secondary_clicked() {
@@ -414,11 +413,6 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
         app.tabs[ti].marquee = None;
         app.update_preview();
     }
-    if let Some(m) = &app.tabs[ti].marquee {
-        let r = Rect::from_two_pos(m.start, m.cur).translate(origin.to_vec2());
-        ui.painter().rect_filled(r, 4, p.primary.gamma_multiply(0.12));
-        ui.painter().rect_stroke(r, 4, Stroke::new(1.0, p.primary), StrokeKind::Inside);
-    }
     if let Some(payload) = bg.dnd_release_payload::<DragPayload>() {
         if let Some(dest) = app.tabs[ti].loc.target_dir().map(Path::to_path_buf) {
             let copy = (mods.command || !same_volume(&payload.paths, &dest)) && !mods.shift;
@@ -430,6 +424,16 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
         }
     }
     bg.context_menu(|ui| menus::background_menu(app, ui));
+}
+
+/// Selection rectangle, painted after the items so it stays on top of them.
+fn paint_marquee(app: &App, ui: &Ui, origin: Pos2) {
+    let p = app.pal;
+    if let Some(m) = &app.tab().marquee {
+        let r = Rect::from_two_pos(m.start, m.cur).translate(origin.to_vec2());
+        ui.painter().rect_filled(r, 4, p.primary.gamma_multiply(0.16));
+        ui.painter().rect_stroke(r, 4, Stroke::new(1.0, p.primary), StrokeKind::Inside);
+    }
 }
 
 fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
@@ -687,6 +691,7 @@ fn details(app: &mut App, ui: &mut Ui) {
         if let Some(rr) = rename_rect {
             rename_editor(app, ui, rr, false);
         }
+        paint_marquee(app, ui, origin);
         // Sticky header (painted last so it covers rows scrolling below it).
         let hy = origin.y + vp.min.y;
         details_header(app, ui, &cols, pos2(origin.x, hy), content_w, header_h, left + chk_w);
@@ -876,6 +881,7 @@ fn list(app: &mut App, ui: &mut Ui) {
         if let Some(rr) = rename_rect {
             rename_editor(app, ui, rr, false);
         }
+        paint_marquee(app, ui, rect.min);
     });
 }
 
@@ -1078,6 +1084,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
         if let Some(rr) = rename_rect {
             rename_editor(app, ui, rr, flow == Flow::Vertical);
         }
+        paint_marquee(app, ui, rect.min);
     });
 }
 

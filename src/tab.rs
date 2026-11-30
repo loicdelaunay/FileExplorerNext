@@ -76,6 +76,9 @@ pub struct Tab {
     pub marquee: Option<Marquee>,
     /// "Hidden items" setting used by the last view rebuild.
     pub show_hidden: bool,
+    /// Ctrl+F find bar: `Some` while open; filters the current view.
+    pub find: Option<String>,
+    pub find_focus: bool,
 }
 
 impl Tab {
@@ -118,6 +121,8 @@ impl Tab {
             layout: LayoutInfo::default(),
             marquee: None,
             show_hidden: false,
+            find: None,
+            find_focus: false,
         }
     }
 
@@ -141,6 +146,7 @@ impl Tab {
         self.marquee = None;
         self.reset_scroll = true;
         self.from_index = false;
+        self.find = None;
         self.view_dirty = true;
     }
 
@@ -179,8 +185,19 @@ impl Tab {
     pub fn rebuild_view(&mut self, show_hidden: bool) {
         self.show_hidden = show_hidden;
         let entries = &self.entries;
+        let finder = self
+            .find
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(crate::search::Matcher::parse)
+            .filter(|m| !m.is_empty());
         let mut v: Vec<u32> = (0..entries.len() as u32)
-            .filter(|&i| show_hidden || !entries[i as usize].is_hidden())
+            .filter(|&i| {
+                let e = &entries[i as usize];
+                (show_hidden || !e.is_hidden())
+                    && finder.as_ref().is_none_or(|m| m.matches(&e.name.to_lowercase(), e.is_dir))
+            })
             .collect();
         let col = self.sort.column;
         let asc = self.sort.ascending;
