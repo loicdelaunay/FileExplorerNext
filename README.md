@@ -86,6 +86,7 @@ pour ce qui est propre à Windows.
 La CI GitHub Actions (`.github/workflows/build.yml`) produit l'exe Windows en artefact à chaque push,
 vérifie qu'il ne dépend d'aucune DLL du runtime C (lien statique, cf. `.cargo/config.toml`) et,
 quand une release est publiée sur GitHub, y attache automatiquement `FileExplorerNext.exe`.
+Pousser un tag `vX.Y.Z` crée directement la release (notes : `docs/RELEASE_NOTES.md`).
 
 Rendu : `wgpu` (DirectX 12 / Vulkan) par défaut ; `--no-default-features --features glow` pour OpenGL.
 
