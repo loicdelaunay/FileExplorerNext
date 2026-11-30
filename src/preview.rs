@@ -32,7 +32,7 @@ static LATEST: AtomicU64 = AtomicU64::new(0);
 pub const PREVIEW_MAX: u32 = 1600;
 const TEXT_MAX: usize = 128 * 1024;
 
-pub fn request(path: PathBuf, ext: String, size: u64) -> u64 {
+pub fn request(path: PathBuf, ext: String, size: u64, offline: bool) -> u64 {
     let req = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::Builder::new()
         .name("preview".into())
@@ -44,7 +44,15 @@ pub fn request(path: PathBuf, ext: String, size: u64) -> u64 {
             if LATEST.load(Ordering::Relaxed) != req {
                 return;
             }
-            let data = load(&path, &ext, size);
+            let data = if offline {
+                // Never hydrate cloud placeholders just to preview them.
+                match crate::platform::shell_image(&path, 1024, false) {
+                    Some(si) => PreviewData::Image { w: si.w, h: si.h, rgba: si.rgba, orig: None },
+                    None => PreviewData::Unsupported { dims: None },
+                }
+            } else {
+                load(&path, &ext, size)
+            };
             if LATEST.load(Ordering::Relaxed) != req {
                 return;
             }

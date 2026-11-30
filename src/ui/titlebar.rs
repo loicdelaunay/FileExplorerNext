@@ -81,7 +81,21 @@ fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect) {
     let p = app.pal;
     let active = i == app.active;
     let id = ui.scope_id().with(("tab", app.tabs[i].id));
-    let resp = ui.interact(r, id, Sense::click());
+    let resp = ui.interact(r, id, Sense::click_and_drag());
+    // Drag to reorder tabs.
+    if resp.drag_started() && !active {
+        app.cmds.push(Cmd::SelectTab(i));
+    }
+    if resp.dragged() {
+        if let Some(px) = ui.ctx().pointer_latest_pos().map(|p| p.x) {
+            let w = r.width() + 2.0;
+            if px > r.max.x + 2.0 + w * 0.5 && i + 1 < app.tabs.len() {
+                app.cmds.push(Cmd::MoveTab(i, i + 1));
+            } else if px < r.min.x - w * 0.5 && i > 0 {
+                app.cmds.push(Cmd::MoveTab(i, i - 1));
+            }
+        }
+    }
     let painter = ui.painter();
     let radius = CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 };
     if active {

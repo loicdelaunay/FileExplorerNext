@@ -164,58 +164,59 @@ pub fn date_group(ts: i64) -> &'static str {
 
 /// Natural ("logical") string comparison, like Windows' `StrCmpLogicalW`:
 /// case-insensitive and numbers compared by value ("file2" < "file10").
+/// Allocation-free: this runs millions of times when sorting huge folders.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let mut ai = a.chars().peekable();
-    let mut bi = b.chars().peekable();
-    loop {
-        match (ai.peek().copied(), bi.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(ca), Some(cb)) => {
-                if ca.is_ascii_digit() && cb.is_ascii_digit() {
-                    // Compare digit runs by numeric value without overflow.
-                    let mut da = String::new();
-                    while let Some(&c) = ai.peek() {
-                        if c.is_ascii_digit() {
-                            da.push(c);
-                            ai.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    let mut db = String::new();
-                    while let Some(&c) = bi.peek() {
-                        if c.is_ascii_digit() {
-                            db.push(c);
-                            bi.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    let ta = da.trim_start_matches('0');
-                    let tb = db.trim_start_matches('0');
-                    let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
-                    if ord != Ordering::Equal {
-                        return ord;
-                    }
-                    // Same value: fewer leading zeros first ("2" < "02").
-                    let ord = da.len().cmp(&db.len());
-                    if ord != Ordering::Equal {
-                        return ord;
-                    }
-                } else {
-                    let la = fold_char(ca);
-                    let lb = fold_char(cb);
-                    if la != lb {
-                        return la.cmp(&lb);
-                    }
-                    ai.next();
-                    bi.next();
-                }
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < ab.len() && j < bb.len() {
+        let (ca, cb) = (ab[i], bb[j]);
+        if ca.is_ascii_digit() && cb.is_ascii_digit() {
+            let si = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
             }
+            let sj = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let (ra, rb) = (&ab[si..i], &bb[sj..j]);
+            let ta = trim_zeros(ra);
+            let tb = trim_zeros(rb);
+            let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            // Same value: fewer leading zeros first ("2" < "02").
+            let ord = ra.len().cmp(&rb.len());
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else if ca < 128 && cb < 128 {
+            let (la, lb) = (ca.to_ascii_lowercase(), cb.to_ascii_lowercase());
+            if la != lb {
+                return la.cmp(&lb);
+            }
+            i += 1;
+            j += 1;
+        } else {
+            // i and j are always on char boundaries here.
+            let cha = a[i..].chars().next().unwrap_or('\0');
+            let chb = b[j..].chars().next().unwrap_or('\0');
+            let (fa, fb) = (fold_char(cha), fold_char(chb));
+            if fa != fb {
+                return fa.cmp(&fb);
+            }
+            i += cha.len_utf8();
+            j += chb.len_utf8();
         }
     }
+    (ab.len() - i).cmp(&(bb.len() - j))
+}
+
+#[inline]
+fn trim_zeros(d: &[u8]) -> &[u8] {
+    let k = d.iter().position(|&c| c != b'0').unwrap_or(d.len());
+    &d[k..]
 }
 
 #[inline]
@@ -413,6 +414,11 @@ mod tests {
         let mut v = vec!["file10", "File2", "file1", "a", "file02", "B"];
         v.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(v, vec!["a", "B", "file1", "File2", "file02", "file10"]);
+        let mut w = vec!["été", "Zèbre", "abc", "ecole", "Éclair"];
+        w.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(w, vec!["abc", "Éclair", "ecole", "été", "Zèbre"]);
+        assert_eq!(natural_cmp("x", "x1"), Ordering::Less);
+        assert_eq!(natural_cmp("img9.jpg", "img10.jpg"), Ordering::Less);
     }
 
     #[test]

@@ -19,6 +19,17 @@ Un clone de l'**Explorateur de fichiers de Windows 11** écrit en **Rust**, avec
 | **Aperçu d'images rapide** | Les JPEG sont décodés directement à taille réduite (mise à l'échelle dans le domaine DCT : 1/2, 1/4, 1/8), avec respect de l'orientation EXIF. Les miniatures sont mises en cache dans SQLite (format QOI) et rechargées sans décodage. File d'attente **LIFO** : ce qui est à l'écran passe en premier. Sous Windows, les vidéos, PDF, RAW, HEIC… passent par le fournisseur de miniatures du système (`IShellItemImageFactory`, le même que l'Explorateur), et les `.exe`/`.lnk` affichent leur vraie icône. |
 | **Recherche instantanée** | Index « à la Everything » : arbre compact en mémoire, persisté dans SQLite, rafraîchi en arrière-plan. La recherche dans un dossier indexé prend quelques millisecondes ; ailleurs, parcours parallèle en direct avec résultats en continu. Syntaxe : mots (tous requis), jokers `*.jpg`, `ext:pdf`, `kind:image` / `type:video` / `genre:musique`… |
 
+## Mesures (build optimisé, VM Linux 4 cœurs)
+
+| Scénario | Temps |
+|---|---|
+| Premier rendu de la fenêtre | ~10-30 ms |
+| Dossier de 200 000 fichiers : listing complet + tri naturel | ~0,6 s (premiers éléments visibles après quelques ms) |
+| Même dossier, réouverture (cache SQLite) | affiché en ~0,11 s |
+| Miniature d'une photo JPEG 12 Mpx (génération) | 20-40 ms (3 threads en parallèle) |
+| Miniature déjà en cache SQLite | < 1 ms |
+| Exe Windows release (tout compris) | ~18 Mo |
+
 ## Fonctionnalités de l'Explorateur reproduites
 
 - **Onglets** dans la barre de titre (Ctrl+T, Ctrl+W, Ctrl+Tab, clic milieu pour fermer, menu contextuel), boutons fenêtre, déplacement / redimensionnement / double-clic pour agrandir.
@@ -37,6 +48,9 @@ Un clone de l'**Explorateur de fichiers de Windows 11** écrit en **Rust**, avec
 - **Accueil** : Accès rapide + fichiers récents. **Ce PC** : dossiers et lecteurs avec jauge d'espace libre.
 - **Volet de visualisation** (Alt+P : image, texte) et **volet Détails** (Alt+Maj+P : propriétés, dimensions…).
 - **Propriétés** : boîte native de Windows (taille du contenu calculée en arrière-plan dans la boîte intégrée pour la sélection multiple / hors Windows), « Ouvrir avec », « Exécuter en tant qu'administrateur », « Ouvrir dans le Terminal », « Ouvrir dans une nouvelle fenêtre » (Ctrl+N).
+- **« Afficher plus d'options »** (Maj+F10) : le vrai menu contextuel du Shell Windows (7-Zip, Envoyer vers, extensions tierces…).
+- Fichiers OneDrive « à la demande » : jamais téléchargés pour une miniature ou un aperçu (cache de miniatures du système).
+- Onglets réordonnables par glisser-déposer, infobulles d'éléments (type, taille, date).
 - Actualisation automatique des dossiers affichés (surveillance `ReadDirectoryChangesW`).
 - Options : thème clair / sombre / système, couleur d'accent (dont celle de Windows), langue (français / anglais, détection automatique), échelle, éléments masqués, extensions, affichage compact, clic simple, confirmation de suppression, emplacements indexés, vidage du cache.
 
@@ -98,7 +112,8 @@ chemin + date + taille, élaguées automatiquement), `dircache` (listings binair
 `index_snapshots`, `pins`, `recent`.
 
 Variables d'environnement utiles : `FEN_DB` (chemin de la base), `FEN_STARTUP_TIMING=1`
-(affiche le temps du premier rendu et des listings).
+(affiche le temps du premier rendu, des listings et des miniatures). Profil de compilation rapide
+pour mesurer : `cargo build --profile bench-fast`.
 
 ## Licence
 

@@ -10,6 +10,8 @@ pub const ATTR_HIDDEN: u32 = 1;
 pub const ATTR_SYSTEM: u32 = 2;
 pub const ATTR_READONLY: u32 = 4;
 pub const ATTR_LINK: u32 = 8;
+/// Cloud placeholder (OneDrive "files on demand"): reading it would download it.
+pub const ATTR_OFFLINE: u32 = 16;
 
 /// One file system item as displayed in a view.
 #[derive(Clone, Debug)]
@@ -91,6 +93,11 @@ impl FileEntry {
     #[inline]
     pub fn is_hidden(&self) -> bool {
         self.attrs & ATTR_HIDDEN != 0
+    }
+
+    #[inline]
+    pub fn is_offline(&self) -> bool {
+        self.attrs & ATTR_OFFLINE != 0
     }
 
     #[inline]

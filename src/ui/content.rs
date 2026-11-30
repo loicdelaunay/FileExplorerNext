@@ -1067,8 +1067,8 @@ fn grid(app: &mut App, ui: &mut Ui) {
                         }
                     }
                 }
-                let resp = if !e.name.is_empty() && flow == Flow::Vertical && e.name.chars().count() > 24 {
-                    resp.on_hover_text(e.name.to_string())
+                let resp = if resp.hovered() && !egui::DragAndDrop::has_any_payload(ui.ctx()) {
+                    resp.on_hover_text(item_tooltip(e))
                 } else {
                     resp
                 };
@@ -1079,6 +1079,21 @@ fn grid(app: &mut App, ui: &mut Ui) {
             rename_editor(app, ui, rr, flow == Flow::Vertical);
         }
     });
+}
+
+/// Explorer-like tooltip: name, type, size and date.
+fn item_tooltip(e: &FileEntry) -> String {
+    let mut s = format!("{}\n{}: {}", e.name, t("Type"), e.type_name());
+    if !e.is_dir {
+        s.push_str(&format!("\n{}: {}", t("Size"), util::format_size(e.size)));
+    }
+    s.push_str(&format!("\n{}: {}", t("Date modified"), util::format_date(e.modified)));
+    if let Some(x) = &e.extra {
+        if !x.location.is_empty() {
+            s.push_str(&format!("\n{}: {}", t("Location"), x.location));
+        }
+    }
+    s
 }
 
 /// Ctrl + mouse wheel: cycle through view modes (handled for every view).

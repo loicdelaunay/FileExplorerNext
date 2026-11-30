@@ -88,6 +88,7 @@ pub enum Cmd {
     CloseOtherTabs(usize),
     DuplicateTab(usize),
     SelectTab(usize),
+    MoveTab(usize, usize),
     NewWindow(Option<PathBuf>),
     OpenSelected { new_tab: bool },
     OpenPath(PathBuf),
@@ -490,6 +491,7 @@ impl App {
                 t.cancel = Arc::new(AtomicBool::new(false));
                 t.req = next_req();
                 t.loading = true;
+                t.load_started = Instant::now();
                 t.snapshot = !t.entries.is_empty();
                 t.pending.clear();
                 t.error = None;
@@ -629,7 +631,8 @@ impl App {
         if let Some(e) = sel.filter(|e| !e.is_dir) {
             self.preview.path = Some(e.path.clone());
             self.preview.loading = true;
-            self.preview.req = crate::preview::request(e.path.clone(), e.ext.to_string(), e.size);
+            self.preview.req =
+                crate::preview::request(e.path.clone(), e.ext.to_string(), e.size, e.is_offline());
         }
     }
 
@@ -643,6 +646,9 @@ impl App {
                 AppEvent::ListSnapshot { tab, req, entries } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
                         if t.entries.is_empty() {
+                            if std::env::var_os("FEN_STARTUP_TIMING").is_some() {
+                                eprintln!("cached snapshot ({} entries) shown after {:?}", entries.len(), t.load_started.elapsed());
+                            }
                             t.append((*entries).clone());
                             t.snapshot = true;
                             apply_select_after_load(t);
@@ -963,6 +969,15 @@ impl App {
                     crate::thumbs::new_generation();
                     self.preview_reset();
                     self.update_preview();
+                }
+            }
+            Cmd::MoveTab(from, to) => {
+                if from < self.tabs.len() && to < self.tabs.len() && from != to {
+                    let active_id = self.tabs[self.active].id;
+                    let tab = self.tabs.remove(from);
+                    self.tabs.insert(to, tab);
+                    self.active = self.tabs.iter().position(|t| t.id == active_id).unwrap_or(0);
+                    self.mark_settings_dirty();
                 }
             }
             Cmd::NewWindow(p) => crate::platform::spawn_new_window(p.as_deref()),

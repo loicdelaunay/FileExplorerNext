@@ -1,6 +1,6 @@
 #![allow(clippy::missing_safety_doc)]
 
-use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_READONLY, ATTR_SYSTEM};
+use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_OFFLINE, ATTR_READONLY, ATTR_SYSTEM};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::fs::Metadata;
@@ -66,6 +66,10 @@ pub fn attributes(_name: &str, md: &Metadata) -> u32 {
     }
     if a & 0x1 != 0 {
         r |= ATTR_READONLY;
+    }
+    // FILE_ATTRIBUTE_OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+    if a & (0x1000 | 0x4_0000 | 0x40_0000) != 0 {
+        r |= ATTR_OFFLINE;
     }
     r
 }
@@ -190,6 +194,11 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
     unsafe {
         if !open_clipboard_retry() {
             return false;
+        }
+        if paths.is_empty() {
+            let ok = EmptyClipboard().is_ok();
+            let _ = CloseClipboard();
+            return ok;
         }
         let ok = (|| -> windows::core::Result<()> {
             EmptyClipboard()?;

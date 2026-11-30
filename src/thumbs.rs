@@ -107,6 +107,11 @@ fn mode_for(e: &FileEntry, system_icons: bool) -> Option<(ThumbKey, Mode)> {
     let shell = crate::platform::supports_shell_images();
     let kind = e.kind();
     if FileKind::is_builtin_image(&e.ext) {
+        // Cloud placeholders: ask the shell (cached thumbnail) instead of
+        // reading the file, which would download it.
+        if e.is_offline() {
+            return shell.then(|| (ThumbKey::File(e.path.clone()), Mode::Shell));
+        }
         return Some((ThumbKey::File(e.path.clone()), Mode::Image));
     }
     if !shell {
@@ -250,7 +255,11 @@ fn worker() {
             }
             continue;
         }
+        let t0 = std::time::Instant::now();
         let img = produce(&job);
+        if timing_enabled() {
+            eprintln!("thumb {:?} in {:?}", job.path.file_name().unwrap_or_default(), t0.elapsed());
+        }
         // Upload outside of the slots lock.
         let tex = img.and_then(|img| {
             let ctx = crate::events::egui_ctx()?;
@@ -279,6 +288,11 @@ fn worker() {
             None => slot.state = SlotState::Failed,
         }
     }
+}
+
+fn timing_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FEN_STARTUP_TIMING").is_some())
 }
 
 fn produce(job: &Job) -> Option<image::RgbaImage> {
