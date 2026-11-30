@@ -1,0 +1,224 @@
+//! FileExplorerNext — a fast, modern (Material Design 3) re-implementation of
+//! the Windows File Explorer in Rust.
+//!
+//! Single executable; a SQLite database (`FileExplorerNext.db`) next to it
+//! stores settings, the thumbnail cache, folder listing cache and the search
+//! index.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![allow(dead_code)]
+
+mod app;
+mod db;
+mod events;
+mod fs;
+mod i18n;
+mod imaging;
+mod index;
+mod model;
+mod platform;
+mod preview;
+mod search;
+mod settings;
+mod tab;
+mod thumbs;
+mod ui;
+mod util;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+struct Shell {
+    app: app::App,
+    last_geometry: Option<([f32; 2], bool)>,
+}
+
+impl eframe::App for Shell {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        #[cfg(windows)]
+        if !self.app.first_frame_done {
+            use raw_window_handle::HasWindowHandle;
+            if let Ok(h) = _frame.window_handle() {
+                if let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() {
+                    platform::set_main_window(w.hwnd.get());
+                }
+            }
+        }
+        let app = &mut self.app;
+        app.apply_theme(&ctx);
+        ui::widgets::set_pal(app.pal);
+        if (ctx.zoom_factor() - app.s.ui_scale).abs() > 0.001 {
+            ctx.set_zoom_factor(app.s.ui_scale);
+        }
+        app.process_events(&ctx);
+        thumbs::begin_frame();
+        ui::titlebar::resize_handles(&ctx);
+        app.handle_keys(&ctx);
+        app.run_cmds(&ctx);
+
+        ui::root(app, ui);
+        ui::dialogs::show(app, &ctx);
+        ui::dialogs::progress(app, &ctx);
+        ui::dialogs::toasts(app, &ctx);
+        ui::dialogs::drag_ghost(app, &ctx);
+        app.run_cmds(&ctx);
+
+        // Remember window size / maximized state.
+        let (size, maximized) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.inner_rect.map(|r| [r.width(), r.height()]),
+                vp.maximized.unwrap_or(false),
+            )
+        });
+        if let Some(size) = size {
+            let geo = (size, maximized);
+            if self.last_geometry != Some(geo) {
+                if self.last_geometry.is_some() {
+                    if !maximized {
+                        app.s.window_size = Some(size);
+                    }
+                    app.s.maximized = maximized;
+                    app.mark_settings_dirty();
+                }
+                self.last_geometry = Some(geo);
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            app.save_settings();
+            db::flush();
+        }
+        if !app.first_frame_done {
+            app.first_frame_done = true;
+            if std::env::var_os("FEN_STARTUP_TIMING").is_some() {
+                eprintln!("first frame after {:?}", app.started.elapsed());
+            }
+        }
+        // Light periodic refresh while background work is visible.
+        if app.tab().loading {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(feature = "glow")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.app.save_settings();
+        db::flush();
+    }
+
+    #[cfg(not(feature = "glow"))]
+    fn on_exit(&mut self) {
+        self.app.save_settings();
+        db::flush();
+    }
+
+    /// Clipboard shortcuts are delivered as plain key events (so Ctrl+V works
+    /// even when the clipboard holds files, not text). Text fields still get
+    /// Copy / Cut / Paste: we translate the keys for them here.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if !ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let events = std::mem::take(&mut raw.events);
+        for ev in events {
+            match &ev {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command && !modifiers.alt && !modifiers.shift => match key {
+                    egui::Key::C => raw.events.push(egui::Event::Copy),
+                    egui::Key::X => raw.events.push(egui::Event::Cut),
+                    egui::Key::V => {
+                        if let Some(text) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
+                            let text = text.replace("\r\n", "\n");
+                            if !text.is_empty() {
+                                raw.events.push(egui::Event::Paste(text));
+                            }
+                        }
+                    }
+                    _ => raw.events.push(ev),
+                },
+                _ => raw.events.push(ev),
+            }
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.app.pal.bg.to_normalized_gamma_f32()
+    }
+}
+
+/// The window/taskbar icon, drawn procedurally (no asset files needed).
+fn app_icon() -> egui::IconData {
+    let n = 64usize;
+    let mut rgba = vec![0u8; n * n * 4];
+    let inside_round = |x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32| -> bool {
+        let cx = x.clamp(x0 + r, x1 - r);
+        let cy = y.clamp(y0 + r, y1 - r);
+        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+    };
+    for y in 0..n {
+        for x in 0..n {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let i = (y * n + x) * 4;
+            let mut c: Option<[u8; 4]> = None;
+            if inside_round(fx, fy, 2.0, 2.0, 62.0, 62.0, 14.0) {
+                c = Some([0x0B, 0x57, 0xD0, 255]);
+            }
+            // folder back + tab
+            if inside_round(fx, fy, 12.0, 16.0, 32.0, 28.0, 3.0) || inside_round(fx, fy, 12.0, 20.0, 52.0, 48.0, 4.0) {
+                c = Some([0xD9, 0x9A, 0x00, 255]);
+            }
+            // folder front
+            if inside_round(fx, fy, 12.0, 25.0, 52.0, 48.0, 4.0) {
+                c = Some([0xFF, 0xC8, 0x3D, 255]);
+            }
+            if let Some(c) = c {
+                rgba[i..i + 4].copy_from_slice(&c);
+            }
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: n as u32,
+        height: n as u32,
+    }
+}
+
+fn main() -> eframe::Result {
+    let start: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
+    if let Err(e) = db::init() {
+        eprintln!("database unavailable: {e}");
+    }
+    let s = settings::Settings::load();
+    let size = s.window_size.unwrap_or([1280.0, 780.0]);
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("File Explorer")
+        .with_app_id("FileExplorerNext")
+        .with_inner_size(size)
+        .with_min_inner_size([680.0, 420.0])
+        .with_decorations(false)
+        .with_maximized(s.maximized)
+        .with_drag_and_drop(true)
+        .with_icon(app_icon());
+    let options = eframe::NativeOptions {
+        viewport,
+        centered: true,
+        persist_window: false,
+        clipboard_shortcuts: false,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "FileExplorerNext",
+        options,
+        Box::new(move |cc| {
+            Ok(Box::new(Shell {
+                app: app::App::new(&cc.egui_ctx, start),
+                last_geometry: None,
+            }))
+        }),
+    )
+}

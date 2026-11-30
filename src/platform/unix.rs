@@ -1,0 +1,213 @@
+use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_READONLY};
+use std::fs::Metadata;
+use std::path::{Path, PathBuf};
+
+pub fn system_locale() -> String {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+        if let Ok(v) = std::env::var(var) {
+            if !v.is_empty() && v != "C" && v != "POSIX" {
+                return v;
+            }
+        }
+    }
+    "en".into()
+}
+
+pub fn attributes(name: &str, md: &Metadata) -> u32 {
+    let mut r = 0;
+    if name.starts_with('.') {
+        r |= ATTR_HIDDEN;
+    }
+    if md.permissions().readonly() {
+        r |= ATTR_READONLY;
+    }
+    r
+}
+
+pub fn native_type_name(_ext: &str) -> Option<String> {
+    None
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    open::that_detached(path).map_err(|e| e.to_string())
+}
+
+pub fn open_with(path: &Path) -> Result<(), String> {
+    open_path(path)
+}
+
+pub fn run_as_admin(path: &Path) -> Result<(), String> {
+    open_path(path)
+}
+
+pub fn show_properties(_path: &Path) -> bool {
+    false
+}
+
+pub fn has_native_properties() -> bool {
+    false
+}
+
+pub fn open_terminal(dir: &Path) {
+    for term in ["x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"] {
+        if std::process::Command::new(term).current_dir(dir).spawn().is_ok() {
+            return;
+        }
+    }
+}
+
+pub fn spawn_new_window(path: Option<&Path>) {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cmd = std::process::Command::new(exe);
+        if let Some(p) = path {
+            cmd.arg(p);
+        }
+        let _ = cmd.spawn();
+    }
+}
+
+pub fn set_clipboard_files(_paths: &[PathBuf], _cut: bool) -> bool {
+    false
+}
+
+pub fn clipboard_has_files() -> bool {
+    false
+}
+
+pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
+    None
+}
+
+pub fn init_com_for_thread() {}
+
+pub struct ShellImage {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub fn supports_shell_images() -> bool {
+    false
+}
+
+pub fn shell_image(_path: &Path, _size: u32, _icon_only: bool) -> Option<ShellImage> {
+    None
+}
+
+pub fn list_drives() -> Vec<DriveInfo> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let mut candidates: Vec<(String, String)> = vec![("/".into(), String::new())];
+    for line in mounts.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(dev), Some(mnt), Some(fs)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        let mnt = mnt.replace("\\040", " ");
+        if mnt == "/" {
+            candidates[0].1 = fs.to_string();
+            continue;
+        }
+        let interesting = dev.starts_with("/dev/")
+            && (mnt.starts_with("/media/")
+                || mnt.starts_with("/mnt/")
+                || mnt.starts_with("/run/media/")
+                || mnt == "/home");
+        if interesting {
+            candidates.push((mnt, fs.to_string()));
+        }
+    }
+    for (mnt, fs) in candidates {
+        if !seen.insert(mnt.clone()) {
+            continue;
+        }
+        let (total, free) = statvfs(&mnt).unwrap_or((0, 0));
+        let label = if mnt == "/" {
+            crate::i18n::t("Local Disk").to_string()
+        } else {
+            Path::new(&mnt)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        out.push(DriveInfo {
+            path: PathBuf::from(&mnt),
+            label,
+            fs,
+            total,
+            free,
+            kind: if mnt == "/" || mnt == "/home" {
+                DriveKind::Fixed
+            } else {
+                DriveKind::Removable
+            },
+        });
+    }
+    out
+}
+
+fn statvfs(path: &str) -> Option<(u64, u64)> {
+    let c = std::ffi::CString::new(path).ok()?;
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c.as_ptr(), &mut st) == 0 {
+            let frsize = st.f_frsize as u64;
+            Some((st.f_blocks as u64 * frsize, st.f_bavail as u64 * frsize))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn accent_color() -> Option<[u8; 3]> {
+    None
+}
+
+pub fn ui_font_candidates() -> Vec<PathBuf> {
+    [
+        "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Regular.ttf",
+        "/usr/share/fonts/truetype/roboto/Roboto-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
+pub fn semibold_font_candidates() -> Vec<PathBuf> {
+    [
+        "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Medium.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
+pub fn fallback_font_candidates() -> Vec<(PathBuf, u32)> {
+    vec![
+        (PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"), 0),
+        (PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), 0),
+    ]
+}
+
+pub fn has_native_context_menu() -> bool {
+    false
+}
+
+pub fn show_native_context_menu(_paths: &[PathBuf]) -> Result<(), String> {
+    Err("not supported".into())
+}
+
+/// Lowers the scheduling priority of the calling thread (Linux: per-thread nice).
+pub fn background_thread_priority() {
+    unsafe {
+        let _ = libc::nice(10);
+    }
+}

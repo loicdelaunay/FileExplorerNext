@@ -1,0 +1,589 @@
+#![allow(clippy::missing_safety_doc)]
+
+use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_READONLY, ATTR_SYSTEM};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::fs::Metadata;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
+};
+use windows::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    FILE_ATTRIBUTE_NORMAL,
+};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::CF_HDROP;
+use windows::Win32::UI::Shell::{
+    DragQueryFileW, IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW,
+    SHObjectProperties, SHOpenWithDialog, ShellExecuteExW, DROPFILES, HDROP, OAIF_ALLOW_REGISTRATION,
+    OAIF_EXEC, OPENASINFO, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHFILEINFOW,
+    SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHOP_FILEPATH, SIIGBF, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+pub fn system_locale() -> String {
+    unsafe {
+        let langid = windows::Win32::Globalization::GetUserDefaultUILanguage();
+        match langid & 0x3ff {
+            0x0c => return "fr".into(),
+            0x09 => return "en".into(),
+            _ => {}
+        }
+        let mut buf = [0u16; 85];
+        let n = windows::Win32::Globalization::GetUserDefaultLocaleName(&mut buf);
+        if n > 1 {
+            return String::from_utf16_lossy(&buf[..(n - 1) as usize]);
+        }
+    }
+    "en".into()
+}
+
+pub fn attributes(_name: &str, md: &Metadata) -> u32 {
+    let a = md.file_attributes();
+    let mut r = 0;
+    if a & 0x2 != 0 {
+        r |= ATTR_HIDDEN;
+    }
+    if a & 0x4 != 0 {
+        r |= ATTR_SYSTEM;
+    }
+    if a & 0x1 != 0 {
+        r |= ATTR_READONLY;
+    }
+    r
+}
+
+pub fn native_type_name(ext: &str) -> Option<String> {
+    if ext.is_empty() {
+        return None;
+    }
+    unsafe {
+        let name = HSTRING::from(format!("file.{ext}"));
+        let mut info = SHFILEINFOW::default();
+        let ok = SHGetFileInfoW(
+            &name,
+            FILE_ATTRIBUTE_NORMAL,
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES,
+        );
+        if ok == 0 {
+            return None;
+        }
+        let len = info.szTypeName.iter().position(|&c| c == 0).unwrap_or(0);
+        if len == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&info.szTypeName[..len]))
+    }
+}
+
+fn shell_execute(path: &Path, verb: Option<&str>, params: Option<&str>) -> Result<(), String> {
+    unsafe {
+        let file = wide(path.as_os_str());
+        let verb_w = verb.map(|v| wide(std::ffi::OsStr::new(v)));
+        let params_w = params.map(|v| wide(std::ffi::OsStr::new(v)));
+        let dir = path.parent().map(|p| wide(p.as_os_str()));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | if verb == Some("properties") { SEE_MASK_INVOKEIDLIST } else { 0 },
+            lpVerb: verb_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: params_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+            lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        ShellExecuteExW(&mut info).map_err(|e| e.message().to_string())
+    }
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    shell_execute(path, None, None)
+}
+
+pub fn open_with(path: &Path) -> Result<(), String> {
+    unsafe {
+        let file = HSTRING::from(path.as_os_str());
+        let info = OPENASINFO {
+            pcszFile: PCWSTR(file.as_ptr()),
+            pcszClass: PCWSTR::null(),
+            oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION,
+        };
+        SHOpenWithDialog(None::<HWND>, &info).map_err(|e| e.message().to_string())
+    }
+}
+
+pub fn run_as_admin(path: &Path) -> Result<(), String> {
+    shell_execute(path, Some("runas"), None)
+}
+
+/// Shows the native Windows property sheet. Returns true if handled.
+pub fn show_properties(path: &Path) -> bool {
+    unsafe {
+        let p = HSTRING::from(path.as_os_str());
+        SHObjectProperties(None::<HWND>, SHOP_FILEPATH, &p, PCWSTR::null()).as_bool()
+    }
+}
+
+pub fn has_native_properties() -> bool {
+    true
+}
+
+pub fn open_terminal(dir: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    if std::process::Command::new("wt.exe")
+        .arg("-d")
+        .arg(dir)
+        .spawn()
+        .is_err()
+    {
+        let _ = std::process::Command::new("cmd.exe")
+            .current_dir(dir)
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn();
+    }
+}
+
+pub fn spawn_new_window(path: Option<&Path>) {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cmd = std::process::Command::new(exe);
+        if let Some(p) = path {
+            cmd.arg(p);
+        }
+        let _ = cmd.spawn();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard (CF_HDROP + "Preferred DropEffect"), interoperable with Explorer.
+
+fn open_clipboard_retry() -> bool {
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(None::<HWND>) }.is_ok() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
+    unsafe {
+        if !open_clipboard_retry() {
+            return false;
+        }
+        let ok = (|| -> windows::core::Result<()> {
+            EmptyClipboard()?;
+            let mut list: Vec<u16> = Vec::new();
+            for p in paths {
+                list.extend(p.as_os_str().encode_wide());
+                list.push(0);
+            }
+            list.push(0);
+            let header = std::mem::size_of::<DROPFILES>();
+            let total = header + list.len() * 2;
+            let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, total)?;
+            let ptr = GlobalLock(h) as *mut u8;
+            if ptr.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
+            let df = DROPFILES {
+                pFiles: header as u32,
+                pt: POINT { x: 0, y: 0 },
+                fNC: false.into(),
+                fWide: true.into(),
+            };
+            std::ptr::write_unaligned(ptr as *mut DROPFILES, df);
+            std::ptr::copy_nonoverlapping(
+                list.as_ptr() as *const u8,
+                ptr.add(header),
+                list.len() * 2,
+            );
+            let _ = GlobalUnlock(h);
+            SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(h.0)))?;
+
+            let fmt = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
+            let h2: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, 4)?;
+            let p2 = GlobalLock(h2) as *mut u32;
+            if !p2.is_null() {
+                // DROPEFFECT_MOVE = 2, DROPEFFECT_COPY|LINK = 5 (what Explorer uses)
+                *p2 = if cut { 2 } else { 5 };
+                let _ = GlobalUnlock(h2);
+                SetClipboardData(fmt, Some(HANDLE(h2.0)))?;
+            }
+            Ok(())
+        })()
+        .is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+pub fn clipboard_has_files() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() }
+}
+
+pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
+    unsafe {
+        if !clipboard_has_files() || !open_clipboard_retry() {
+            return None;
+        }
+        let result = (|| {
+            let h = GetClipboardData(CF_HDROP.0 as u32).ok()?;
+            let hdrop = HDROP(h.0);
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+            let mut files = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, None) as usize;
+                let mut buf = vec![0u16; len + 1];
+                let n = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
+                files.push(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])));
+            }
+            let fmt = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
+            let mut cut = false;
+            if let Ok(h2) = GetClipboardData(fmt) {
+                let g = HGLOBAL(h2.0);
+                let p = GlobalLock(g) as *const u32;
+                if !p.is_null() {
+                    cut = (*p & 2) != 0 && (*p & 1) == 0;
+                    let _ = GlobalUnlock(g);
+                }
+            }
+            Some((files, cut))
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shell thumbnails / icons (same source as Explorer: the Windows thumbnail cache)
+
+thread_local! {
+    static COM_INIT: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn init_com_for_thread() {
+    COM_INIT.with(|c| {
+        if !c.get() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            }
+            c.set(true);
+        }
+    });
+}
+
+pub struct ShellImage {
+    pub w: u32,
+    pub h: u32,
+    /// RGBA, straight alpha.
+    pub rgba: Vec<u8>,
+}
+
+pub fn supports_shell_images() -> bool {
+    true
+}
+
+/// Gets the thumbnail (or icon when `icon_only`) of a file from the Windows shell.
+pub fn shell_image(path: &Path, size: u32, icon_only: bool) -> Option<ShellImage> {
+    init_com_for_thread();
+    unsafe {
+        let p = HSTRING::from(path.as_os_str());
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&p, None).ok()?;
+        let flags = if icon_only {
+            SIIGBF(SIIGBF_ICONONLY.0 | SIIGBF_BIGGERSIZEOK.0)
+        } else {
+            SIIGBF(SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0)
+        };
+        let hbmp = factory
+            .GetImage(
+                windows::Win32::Foundation::SIZE {
+                    cx: size as i32,
+                    cy: size as i32,
+                },
+                flags,
+            )
+            .ok()?;
+        let img = hbitmap_to_rgba(hbmp);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        img
+    }
+}
+
+unsafe fn hbitmap_to_rgba(hbmp: HBITMAP) -> Option<ShellImage> {
+    unsafe {
+        let mut bm = BITMAP::default();
+        if GetObjectW(
+            HGDIOBJ(hbmp.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut _ as *mut core::ffi::c_void),
+        ) == 0
+        {
+            return None;
+        }
+        let w = bm.bmWidth;
+        let h = bm.bmHeight.abs();
+        if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+            return None;
+        }
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let hdc = CreateCompatibleDC(None);
+        let lines = GetDIBits(
+            hdc,
+            hbmp,
+            0,
+            h as u32,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteDC(hdc);
+        if lines == 0 {
+            return None;
+        }
+        let has_alpha = buf.chunks_exact(4).any(|px| px[3] != 0);
+        for px in buf.chunks_exact_mut(4) {
+            px.swap(0, 2); // BGRA -> RGBA
+            if !has_alpha {
+                px[3] = 255;
+            } else {
+                let a = px[3] as u32;
+                if a > 0 && a < 255 {
+                    // premultiplied -> straight
+                    px[0] = ((px[0] as u32 * 255 + a / 2) / a).min(255) as u8;
+                    px[1] = ((px[1] as u32 * 255 + a / 2) / a).min(255) as u8;
+                    px[2] = ((px[2] as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+        Some(ShellImage {
+            w: w as u32,
+            h: h as u32,
+            rgba: buf,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drives
+
+pub fn list_drives() -> Vec<DriveInfo> {
+    let mut out = Vec::new();
+    unsafe {
+        // Avoid "There is no disk in the drive" system popups.
+        let _ = windows::Win32::System::Diagnostics::Debug::SetErrorMode(
+            windows::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS,
+        );
+        let mask = GetLogicalDrives();
+        for i in 0..26u32 {
+            if mask & (1 << i) == 0 {
+                continue;
+            }
+            let letter = (b'A' + i as u8) as char;
+            let root = format!("{letter}:\\");
+            let root_h = HSTRING::from(root.as_str());
+            let kind = match GetDriveTypeW(&root_h) {
+                2 => DriveKind::Removable,
+                3 => DriveKind::Fixed,
+                4 => DriveKind::Network,
+                5 => DriveKind::CdRom,
+                6 => DriveKind::Ram,
+                _ => DriveKind::Unknown,
+            };
+            let mut label = [0u16; 261];
+            let mut fsname = [0u16; 261];
+            let mut label_s = String::new();
+            let mut fs_s = String::new();
+            if GetVolumeInformationW(
+                &root_h,
+                Some(&mut label),
+                None,
+                None,
+                None,
+                Some(&mut fsname),
+            )
+            .is_ok()
+            {
+                let l = label.iter().position(|&c| c == 0).unwrap_or(0);
+                label_s = String::from_utf16_lossy(&label[..l]);
+                let f = fsname.iter().position(|&c| c == 0).unwrap_or(0);
+                fs_s = String::from_utf16_lossy(&fsname[..f]);
+            }
+            let mut free = 0u64;
+            let mut total = 0u64;
+            let _ = GetDiskFreeSpaceExW(&root_h, Some(&mut free), Some(&mut total), None);
+            out.push(DriveInfo {
+                path: PathBuf::from(root),
+                label: label_s,
+                fs: fs_s,
+                total,
+                free,
+                kind,
+            });
+        }
+    }
+    out
+}
+
+/// Windows accent color (DWM), if available.
+pub fn accent_color() -> Option<[u8; 3]> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    unsafe {
+        let mut val: u32 = 0;
+        let mut size: u32 = 4;
+        let r = RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!("Software\\Microsoft\\Windows\\DWM"),
+            windows::core::w!("AccentColor"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut val as *mut u32 as *mut core::ffi::c_void),
+            Some(&mut size),
+        );
+        if r.is_ok() {
+            Some([(val & 0xff) as u8, ((val >> 8) & 0xff) as u8, ((val >> 16) & 0xff) as u8])
+        } else {
+            None
+        }
+    }
+}
+
+/// Font files to try for the UI (first existing wins), then fallbacks.
+pub fn ui_font_candidates() -> Vec<PathBuf> {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let fonts = PathBuf::from(windir).join("Fonts");
+    vec![fonts.join("segoeui.ttf"), fonts.join("SegUIVar.ttf")]
+}
+
+pub fn fallback_font_candidates() -> Vec<(PathBuf, u32)> {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let fonts = PathBuf::from(windir).join("Fonts");
+    // Symbols, CJK and Indic scripts (emoji are covered by egui's built-in font).
+    vec![
+        (fonts.join("seguisym.ttf"), 0),
+        (fonts.join("msyh.ttc"), 0),
+        (fonts.join("malgun.ttf"), 0),
+        (fonts.join("Nirmala.ttc"), 0),
+    ]
+}
+
+pub fn semibold_font_candidates() -> Vec<PathBuf> {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let fonts = PathBuf::from(windir).join("Fonts");
+    vec![fonts.join("seguisb.ttf")]
+}
+
+// ---------------------------------------------------------------------------
+// Native shell context menu ("Show more options")
+
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub fn set_main_window(hwnd: isize) {
+    MAIN_HWND.store(hwnd, Ordering::Relaxed);
+}
+
+pub fn has_native_context_menu() -> bool {
+    MAIN_HWND.load(Ordering::Relaxed) != 0
+}
+
+/// Shows the classic Windows shell context menu (with third-party entries such
+/// as 7-Zip, "Send to", ...) for `paths` at the mouse position, and runs the
+/// chosen command.
+pub fn show_native_context_menu(paths: &[PathBuf]) -> Result<(), String> {
+    use windows::core::PCSTR;
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{
+        IContextMenu, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
+        BHID_SFUIObject, CMF_EXPLORE, CMF_NORMAL, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
+        CMIC_MASK_PTINVOKE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreatePopupMenu, DestroyMenu, GetCursorPos, TrackPopupMenuEx, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    };
+    const CMIC_MASK_UNICODE: u32 = 0x4000;
+    let hwnd = HWND(MAIN_HWND.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+    unsafe {
+        init_com_for_thread();
+        let mut pidls: Vec<*mut ITEMIDLIST> = Vec::new();
+        for p in paths {
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            let name = HSTRING::from(p.as_os_str());
+            if SHParseDisplayName(&name, None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
+                pidls.push(pidl);
+            }
+        }
+        let result = (|| -> windows::core::Result<()> {
+            if pidls.is_empty() {
+                return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL));
+            }
+            let list: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
+            let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&list)?;
+            let cm: IContextMenu = array.BindToHandler(None, &BHID_SFUIObject)?;
+            let menu = CreatePopupMenu()?;
+            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE).ok()?;
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let cmd = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, pt.x, pt.y, hwnd, None).0;
+            if cmd > 0 {
+                let id = (cmd - 1) as usize;
+                let info = CMINVOKECOMMANDINFOEX {
+                    cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+                    fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
+                    hwnd,
+                    lpVerb: PCSTR(id as *const u8),
+                    lpVerbW: PCWSTR(id as *const u16),
+                    nShow: SW_SHOWNORMAL.0,
+                    ptInvoke: pt,
+                    ..Default::default()
+                };
+                cm.InvokeCommand(&info as *const CMINVOKECOMMANDINFOEX as *const CMINVOKECOMMANDINFO)?;
+            }
+            let _ = DestroyMenu(menu);
+            Ok(())
+        })();
+        for p in pidls {
+            windows::Win32::System::Com::CoTaskMemFree(Some(p as *const core::ffi::c_void));
+        }
+        result.map_err(|e| e.message().to_string())
+    }
+}
+
+/// Lowers CPU and I/O priority of the calling thread (background indexing).
+pub fn background_thread_priority() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+}

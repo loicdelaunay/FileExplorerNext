@@ -1,0 +1,105 @@
+# File Explorer Next
+
+Un clone de l'**Explorateur de fichiers de Windows 11** écrit en **Rust**, avec une interface
+**Material Design 3**, pensé pour être **instantané** : un seul `.exe`, une base **SQLite**
+à côté pour le cache et l'index, et tout le travail lourd fait en multithread.
+
+| Clair — vue Détails + volet Détails | Sombre — Grandes icônes (miniatures) + volet de visualisation |
+|---|---|
+| ![Thème clair](docs/screenshots/light-details.png) | ![Thème sombre](docs/screenshots/dark-icons.png) |
+| ![Grandes icônes](docs/screenshots/light-icons.png) | ![Accueil](docs/screenshots/dark-home.png) |
+
+## Points forts
+
+| | |
+|---|---|
+| **Un seul exécutable** | `FileExplorerNext.exe` (SQLite compilé dedans, polices d'icônes Material Symbols intégrées, icône + manifeste Windows embarqués). La base `FileExplorerNext.db` est créée **à côté de l'exe** (repli sur `%LOCALAPPDATA%\FileExplorerNext` si le dossier n'est pas accessible en écriture). |
+| **Affichage instantané** | Le contenu d'un dossier déjà visité s'affiche immédiatement depuis le cache (mémoire LRU, puis SQLite) pendant que le vrai listing tourne en arrière-plan ; les gros dossiers s'affichent par lots dès les premières millisecondes. Vues **virtualisées** : seuls les éléments visibles sont dessinés (testé avec 50 000 fichiers dans un dossier). |
+| **Multithread** | Pool de threads pour le listing, pool pour les miniatures (1 par cœur), indexeur parallèle, thread d'écriture SQLite dédié (WAL), recherche parallèle (rayon + recherche SIMD), opérations de fichiers en arrière-plan. L'interface ne bloque jamais. |
+| **Aperçu d'images rapide** | Les JPEG sont décodés directement à taille réduite (mise à l'échelle dans le domaine DCT : 1/2, 1/4, 1/8), avec respect de l'orientation EXIF. Les miniatures sont mises en cache dans SQLite (format QOI) et rechargées sans décodage. File d'attente **LIFO** : ce qui est à l'écran passe en premier. Sous Windows, les vidéos, PDF, RAW, HEIC… passent par le fournisseur de miniatures du système (`IShellItemImageFactory`, le même que l'Explorateur), et les `.exe`/`.lnk` affichent leur vraie icône. |
+| **Recherche instantanée** | Index « à la Everything » : arbre compact en mémoire, persisté dans SQLite, rafraîchi en arrière-plan. La recherche dans un dossier indexé prend quelques millisecondes ; ailleurs, parcours parallèle en direct avec résultats en continu. Syntaxe : mots (tous requis), jokers `*.jpg`, `ext:pdf`, `kind:image` / `type:video` / `genre:musique`… |
+
+## Fonctionnalités de l'Explorateur reproduites
+
+- **Onglets** dans la barre de titre (Ctrl+T, Ctrl+W, Ctrl+Tab, clic milieu pour fermer, menu contextuel), boutons fenêtre, déplacement / redimensionnement / double-clic pour agrandir.
+- **Barre d'adresse** en fil d'Ariane : segments cliquables, chevrons ouvrant la liste des sous-dossiers, mode saisie (clic, Ctrl+L, Alt+D, F4) avec auto-complétion (Tab), variables `%USERPROFILE%`, `~`.
+- **Recherche** dans le dossier courant (Ctrl+F / Ctrl+E / F3), au fil de la frappe.
+- **Barre de commandes** : Nouveau (dossier, document texte), Couper, Copier, Coller, Renommer, Copier en tant que chemin, Supprimer, Trier, Afficher, « … » (Annuler, Épingler, Sélectionner tout / rien / inverser, Ouvrir dans le Terminal, Propriétés, Options).
+- **Volet de navigation** : Accueil, Galerie, Accès rapide (épinglés), arborescence de Ce PC et des lecteurs (chargée de façon asynchrone), Corbeille.
+- **8 modes d'affichage** : Très grandes / Grandes / Moyennes / Petites icônes, Liste, Détails, Mosaïques, Contenu (Ctrl+Maj+1…8, Ctrl+molette). Vue mémorisée **par dossier**.
+- **Vue Détails** : en-tête fixe, tri par colonne, colonnes redimensionnables (double-clic = ajustement), colonnes optionnelles (clic droit sur l'en-tête).
+- **Sélection** à la Windows : clic, Ctrl+clic, Maj+clic, rectangle de sélection, flèches / Origine / Fin / Page, recherche par frappe (taper le début d'un nom), cases à cocher optionnelles.
+- **Renommage en place** (F2) avec sélection du nom sans l'extension, **Nouveau dossier** (Ctrl+Maj+N) directement en mode renommage.
+- **Glisser-déposer** interne (déplacer sur le même volume, copier sinon, Ctrl = copier, Maj = déplacer) vers les dossiers, le volet de navigation, le fil d'Ariane, les cartes ; dépôt de fichiers venant d'autres applications.
+- **Opérations de fichiers** en arrière-plan avec carte de progression (vitesse, temps restant, annulation), conflits « Remplacer / Ignorer / Conserver les deux » (avec « pour tous »), « - Copie » lors d'un collage dans le même dossier, **Ctrl+Z** (renommage, déplacement, copie, création, suppression vers la Corbeille).
+- **Presse-papiers compatible avec l'Explorateur Windows** (format `CF_HDROP` + « Preferred DropEffect ») : copier dans l'un, coller dans l'autre.
+- **Corbeille** : liste (emplacement d'origine, date de suppression), restaurer la sélection / tout, vider, suppression définitive.
+- **Accueil** : Accès rapide + fichiers récents. **Ce PC** : dossiers et lecteurs avec jauge d'espace libre.
+- **Volet de visualisation** (Alt+P : image, texte) et **volet Détails** (Alt+Maj+P : propriétés, dimensions…).
+- **Propriétés** : boîte native de Windows (taille du contenu calculée en arrière-plan dans la boîte intégrée pour la sélection multiple / hors Windows), « Ouvrir avec », « Exécuter en tant qu'administrateur », « Ouvrir dans le Terminal », « Ouvrir dans une nouvelle fenêtre » (Ctrl+N).
+- Actualisation automatique des dossiers affichés (surveillance `ReadDirectoryChangesW`).
+- Options : thème clair / sombre / système, couleur d'accent (dont celle de Windows), langue (français / anglais, détection automatique), échelle, éléments masqués, extensions, affichage compact, clic simple, confirmation de suppression, emplacements indexés, vidage du cache.
+
+Raccourcis complets : menu « … » → *Raccourcis clavier*.
+
+> Les dossiers réseau ne sont pas encore gérés en détail (les chemins UNC tapés dans la barre d'adresse fonctionnent, mais il n'y a pas de section Réseau).
+
+## Compilation
+
+Prérequis : Rust stable (1.85+).
+
+```bash
+# Windows (sur Windows, toolchain MSVC)
+cargo build --release
+# -> target/release/FileExplorerNext.exe  (copier l'exe où vous voulez, la base sera créée à côté)
+
+# Compilation croisée depuis Linux
+rustup target add x86_64-pc-windows-gnu
+sudo apt install gcc-mingw-w64-x86-64
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+Le binaire fonctionne aussi sous Linux (`cargo run --release`), avec des replis raisonnables
+pour ce qui est propre à Windows.
+
+La CI GitHub Actions (`.github/workflows/build.yml`) produit l'exe Windows en artefact à chaque push.
+
+Rendu : `wgpu` (DirectX 12 / Vulkan) par défaut ; `--no-default-features --features glow` pour OpenGL.
+
+## Architecture
+
+```
+src/
+├── main.rs            point d'entrée, fenêtre sans bordure, icône
+├── app.rs             état global, navigation, commandes, raccourcis
+├── tab.rs             onglet : historique, entrées, vue triée, sélection
+├── model.rs           FileEntry, Location, modes d'affichage, tri
+├── db.rs              SQLite : thread d'écriture (WAL, transactions groupées) + lecteurs par thread
+├── events.rs          bus d'événements workers → UI (réveil immédiat de l'UI)
+├── fs/
+│   ├── listing.rs     listing multithread, cache mémoire LRU + SQLite, lots progressifs
+│   ├── walk.rs        parcours récursif parallèle (sans suivre les jonctions)
+│   ├── ops.rs         copier / déplacer / supprimer / corbeille, conflits, annulation
+│   ├── watcher.rs     surveillance des dossiers affichés
+│   ├── drives.rs      lecteurs (thread dédié : un lecteur réseau peut bloquer)
+│   └── known.rs       dossiers connus (Bureau, Téléchargements…)
+├── index.rs           index de recherche en mémoire, persisté dans SQLite
+├── search.rs          analyse des requêtes, recherche indexée ou en direct
+├── thumbs.rs          service de miniatures (LIFO, générations, LRU GPU, cache SQLite)
+├── imaging.rs         décodage rapide (JPEG réduit en DCT, EXIF, QOI)
+├── preview.rs         chargement du volet de visualisation
+├── platform/          Windows (Shell API, presse-papiers, miniatures, lecteurs) / Unix
+└── ui/                thème Material 3 (palette tonale générée depuis l'accent), widgets,
+                       barre de titre, barres d'outils, volet de navigation, vues, pages, dialogues
+```
+
+Base de données (`FileExplorerNext.db`) : tables `settings`, `thumbs` (miniatures QOI indexées par
+chemin + date + taille, élaguées automatiquement), `dircache` (listings binaires compacts),
+`index_snapshots`, `pins`, `recent`.
+
+Variables d'environnement utiles : `FEN_DB` (chemin de la base), `FEN_STARTUP_TIMING=1`
+(affiche le temps du premier rendu et des listings).
+
+## Licence
+
+MIT

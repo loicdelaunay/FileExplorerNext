@@ -1,0 +1,75 @@
+[package]
+name = "file-explorer-next"
+version = "0.1.0"
+edition = "2021"
+description = "A fast, modern (Material Design) clone of the Windows File Explorer, written in Rust"
+license = "MIT"
+rust-version = "1.85"
+
+[[bin]]
+name = "FileExplorerNext"
+path = "src/main.rs"
+
+[build-dependencies]
+winresource = "0.1"
+
+[features]
+default = ["wgpu"]
+wgpu = ["eframe/wgpu"]
+glow = ["eframe/glow"]
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "x11"] }
+egui = "0.37"
+egui_material_icons = { version = "0.9", features = ["filled", "outline"] }
+rusqlite = { version = "0.43", features = ["bundled", "blob"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif", "bmp", "ico", "tiff", "webp", "qoi", "tga", "pnm", "hdr", "dds", "exr"] }
+jpeg-decoder = { version = "0.3", default-features = false }
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+rayon = "1.10"
+memchr = "2.7"
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+notify = "8"
+trash = "5"
+arboard = { version = "3.7", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Registry",
+    "Win32_Globalization",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+open = "5"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

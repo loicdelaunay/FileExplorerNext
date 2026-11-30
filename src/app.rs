@@ -1,0 +1,1755 @@
+//! Application state, navigation, commands and keyboard shortcuts.
+
+use crate::db;
+use crate::events::{AppEvent, ConflictChoice, ConflictRequest};
+use crate::fs::listing::{self, ListRequest};
+use crate::fs::ops::{self, Op};
+use crate::i18n::t;
+use crate::model::{
+    DriveInfo, EntryExtra, FileEntry, Location, SortColumn, SortSpec, ViewMode,
+};
+use crate::search::{self, Matcher};
+use crate::settings::{Settings, ThemePref};
+use crate::tab::{Rename, Tab};
+use crate::ui::theme::{self, Palette};
+use crate::util;
+use egui::{Key, KeyboardShortcut, Modifiers, TextureHandle};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub struct Clip {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+#[derive(Default)]
+pub struct PreviewState {
+    pub path: Option<PathBuf>,
+    pub req: u64,
+    pub tex: Option<TextureHandle>,
+    pub text: Option<String>,
+    pub dims: Option<(u32, u32)>,
+    pub loading: bool,
+    pub unsupported: bool,
+}
+
+#[derive(Default)]
+pub struct NavTree {
+    pub expanded: HashSet<PathBuf>,
+    pub children: HashMap<PathBuf, Vec<PathBuf>>,
+    pub requested: HashSet<PathBuf>,
+    pub this_pc_expanded: bool,
+}
+
+pub struct PropsState {
+    pub id: u64,
+    pub paths: Vec<PathBuf>,
+    pub entry: Option<FileEntry>,
+    pub size: u64,
+    pub files: u64,
+    pub dirs: u64,
+    pub done: bool,
+    pub cancel: Arc<AtomicBool>,
+    pub dims: Option<(u32, u32)>,
+}
+
+pub enum Dialog {
+    ConfirmDelete { paths: Vec<PathBuf>, permanent: bool },
+    ConfirmPurge { all: bool },
+    Error { title: String, message: String },
+    Properties(PropsState),
+    Options,
+    Shortcuts,
+}
+
+pub struct ConflictUi {
+    pub req: ConflictRequest,
+    pub apply_all: bool,
+}
+
+#[derive(Clone)]
+pub struct DragPayload {
+    pub paths: Vec<PathBuf>,
+}
+
+/// Actions requested by the UI, executed after the frame's widgets.
+pub enum Cmd {
+    Navigate(Location),
+    NavigateNoHistory(Location),
+    Back,
+    Forward,
+    Up,
+    Refresh,
+    NewTab(Option<Location>),
+    CloseTab(usize),
+    CloseOtherTabs(usize),
+    DuplicateTab(usize),
+    SelectTab(usize),
+    NewWindow(Option<PathBuf>),
+    OpenSelected { new_tab: bool },
+    OpenPath(PathBuf),
+    OpenInNewTab(PathBuf),
+    OpenWith(PathBuf),
+    RunAsAdmin(PathBuf),
+    OpenTerminal(PathBuf),
+    OpenLocation(PathBuf),
+    Cut,
+    Copy,
+    Paste,
+    PasteInto(PathBuf),
+    CopyPath,
+    Delete { permanent: bool },
+    DoDelete { paths: Vec<PathBuf>, permanent: bool },
+    Rename,
+    CommitRename,
+    NewFolder,
+    NewTextFile,
+    SelectAll,
+    SelectNone,
+    InvertSelection,
+    Properties(Vec<PathBuf>),
+    NativeMenu(Vec<PathBuf>),
+    Pin(PathBuf),
+    Unpin(PathBuf),
+    SetView(ViewMode),
+    SetSort(SortColumn),
+    SetSortAscending(bool),
+    ToggleNavPane,
+    TogglePreview,
+    ToggleDetails,
+    ToggleHidden,
+    ToggleExtensions,
+    ToggleCheckboxes,
+    ToggleCompact,
+    Search(String),
+    Undo,
+    Options,
+    RestoreSelected,
+    RestoreAll,
+    PurgeSelected,
+    EmptyTrash,
+    DoPurge { all: bool },
+    Drop { paths: Vec<PathBuf>, dest: PathBuf, copy: bool },
+    ExpandTree(PathBuf),
+    RemoveRecent(String),
+    ClearRecent,
+    Toast(String),
+}
+
+pub struct App {
+    pub s: Settings,
+    pub pal: Palette,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    next_tab_id: u64,
+    pub drives: Vec<DriveInfo>,
+    pub pins: Vec<PathBuf>,
+    pub recent: Vec<db::RecentItem>,
+    pub clip: Option<Clip>,
+    pub tree: NavTree,
+    pub cmds: Vec<Cmd>,
+    pub dialog: Option<Dialog>,
+    pub conflict: Option<ConflictUi>,
+    pub toasts: Vec<(String, Instant)>,
+    pub preview: PreviewState,
+    dirty_dirs: HashMap<PathBuf, Instant>,
+    settings_dirty: Option<Instant>,
+    pub kb_focus_visible: bool,
+    pub focus_search: bool,
+    pub clipboard_has_files: bool,
+    last_clip_poll: Instant,
+    theme_key: Option<(bool, [u8; 3])>,
+    pub thumb_count: i64,
+    pub started: Instant,
+    pub first_frame_done: bool,
+    pub drop_hover_target: Option<PathBuf>,
+}
+
+static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
+fn next_req() -> u64 {
+    NEXT_REQ.fetch_add(1, Ordering::Relaxed)
+}
+
+static NEXT_PROPS: AtomicU64 = AtomicU64::new(1);
+
+impl App {
+    pub fn new(ctx: &egui::Context, start: Option<PathBuf>) -> App {
+        crate::events::set_context(ctx.clone());
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let s = Settings::load();
+        crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
+        crate::ui::fonts::install(ctx);
+        crate::thumbs::init();
+        crate::fs::drives::refresh_async();
+        crate::index::configure(s.index_roots.clone());
+
+        let pins = match db::get_pins() {
+            Some(p) if db::has_pins_table_rows() => p.into_iter().map(PathBuf::from).collect(),
+            _ => crate::fs::known::known_folders().iter().map(|k| k.path.clone()).collect(),
+        };
+
+        let mut app = App {
+            pal: theme::palette([0x0B, 0x57, 0xD0], false),
+            s,
+            tabs: Vec::new(),
+            active: 0,
+            next_tab_id: 1,
+            drives: crate::fs::drives::cached(),
+            pins,
+            recent: Vec::new(),
+            clip: None,
+            tree: NavTree::default(),
+            cmds: Vec::new(),
+            dialog: None,
+            conflict: None,
+            toasts: Vec::new(),
+            preview: PreviewState::default(),
+            dirty_dirs: HashMap::new(),
+            settings_dirty: None,
+            kb_focus_visible: false,
+            focus_search: false,
+            clipboard_has_files: false,
+            last_clip_poll: Instant::now() - Duration::from_secs(10),
+            theme_key: None,
+            thumb_count: 0,
+            started: Instant::now(),
+            first_frame_done: false,
+            drop_hover_target: None,
+        };
+        app.apply_theme(ctx);
+
+        // Initial tabs: command line path, else restored session, else Home.
+        let mut locs: Vec<Location> = Vec::new();
+        if let Some(p) = start {
+            let p = util::expand_user_path(&p.to_string_lossy());
+            if p.is_dir() {
+                locs.push(Location::Folder(p));
+            }
+        }
+        if locs.is_empty() && app.s.restore_tabs {
+            for k in &app.s.tabs {
+                let l = Location::from_key(k);
+                match &l {
+                    Location::Folder(p) if !p.is_dir() => continue,
+                    _ => locs.push(l),
+                }
+            }
+        }
+        if locs.is_empty() {
+            locs.push(Location::Home);
+        }
+        let active = if app.s.restore_tabs { app.s.active_tab.min(locs.len() - 1) } else { 0 };
+        for l in locs {
+            app.open_tab(l, false);
+        }
+        app.active = active;
+        app.recent = db::get_recent(40);
+        app.thumb_count = db::thumb_count();
+        app
+    }
+
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    pub fn mark_settings_dirty(&mut self) {
+        self.settings_dirty = Some(Instant::now());
+    }
+
+    // -----------------------------------------------------------------------
+    // Theme
+
+    pub fn is_dark(&self, ctx: &egui::Context) -> bool {
+        match self.s.theme {
+            ThemePref::Dark => true,
+            ThemePref::Light => false,
+            ThemePref::System => ctx
+                .system_theme()
+                .map(|t| t == egui::Theme::Dark)
+                .unwrap_or(false),
+        }
+    }
+
+    pub fn apply_theme(&mut self, ctx: &egui::Context) {
+        let dark = self.is_dark(ctx);
+        let seed = theme::seed_color(self.s.accent);
+        if self.theme_key == Some((dark, seed)) {
+            return;
+        }
+        self.theme_key = Some((dark, seed));
+        self.pal = theme::palette(seed, dark);
+        theme::apply(ctx, &self.pal);
+        ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+        theme::apply(ctx, &self.pal);
+    }
+
+    pub fn force_theme_refresh(&mut self) {
+        self.theme_key = None;
+    }
+
+    // -----------------------------------------------------------------------
+    // Tabs & navigation
+
+    pub fn open_tab(&mut self, loc: Location, activate: bool) -> usize {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(Tab::new(id, loc.clone()));
+        let ti = self.tabs.len() - 1;
+        self.load(ti, loc);
+        if activate {
+            self.active = ti;
+        }
+        ti
+    }
+
+    pub fn close_tab(&mut self, ti: usize, ctx: &egui::Context) {
+        if self.tabs.len() <= 1 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        self.tabs[ti].cancel.store(true, Ordering::Relaxed);
+        self.tabs.remove(ti);
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        } else if self.active > ti {
+            self.active -= 1;
+        }
+        self.update_watches();
+        self.preview_reset();
+    }
+
+    pub fn navigate(&mut self, ti: usize, loc: Location, history: bool) {
+        let t = &mut self.tabs[ti];
+        if t.loc == loc {
+            self.refresh(ti, false);
+            return;
+        }
+        if history {
+            let old = t.loc.clone();
+            t.back.push(old);
+            if t.back.len() > 100 {
+                t.back.remove(0);
+            }
+            t.forward.clear();
+        }
+        self.load(ti, loc);
+    }
+
+    fn view_for(&self, loc: &Location) -> (ViewMode, SortSpec) {
+        match loc {
+            Location::Gallery => (
+                ViewMode::LargeIcons,
+                SortSpec {
+                    column: SortColumn::Modified,
+                    ascending: false,
+                },
+            ),
+            Location::RecycleBin => (
+                ViewMode::Details,
+                SortSpec {
+                    column: SortColumn::Deleted,
+                    ascending: false,
+                },
+            ),
+            Location::Search { root, .. } => {
+                let (mode, _) = self.view_for(root);
+                (
+                    if mode == ViewMode::Details || mode == ViewMode::List { ViewMode::Details } else { mode },
+                    SortSpec::default(),
+                )
+            }
+            Location::Folder(p) => {
+                if let Some(v) = self.s.folder_views.get(&Settings::folder_key(p)) {
+                    return *v;
+                }
+                match crate::fs::known::kind_of(p) {
+                    Some(crate::fs::known::KnownKind::Pictures)
+                    | Some(crate::fs::known::KnownKind::Videos) => {
+                        (ViewMode::LargeIcons, SortSpec::default())
+                    }
+                    Some(crate::fs::known::KnownKind::Downloads) => (
+                        ViewMode::Details,
+                        SortSpec {
+                            column: SortColumn::Modified,
+                            ascending: false,
+                        },
+                    ),
+                    _ => (self.s.default_view, SortSpec::default()),
+                }
+            }
+            _ => (ViewMode::Details, SortSpec::default()),
+        }
+    }
+
+    fn remember_view(&mut self, ti: usize) {
+        let t = &self.tabs[ti];
+        if let Location::Folder(p) = &t.loc {
+            let key = Settings::folder_key(p);
+            let cur = (t.mode, t.sort);
+            let (default_mode, default_sort) = {
+                let saved = self.s.folder_views.remove(&key);
+                let d = self.view_for(&t.loc);
+                if let Some(s) = saved {
+                    self.s.folder_views.insert(key.clone(), s);
+                }
+                d
+            };
+            let differs = self.s.folder_views.contains_key(&key) || cur != (default_mode, default_sort);
+            if differs && self.s.folder_views.get(&key) != Some(&cur) {
+                if self.s.folder_views.len() > 2000 {
+                    self.s.folder_views.clear();
+                }
+                self.s.folder_views.insert(key, cur);
+                self.mark_settings_dirty();
+            }
+        }
+    }
+
+    /// (Re)loads the content of a tab for `loc`.
+    fn load(&mut self, ti: usize, loc: Location) {
+        if self.tabs[ti].req != 0 {
+            self.remember_view(ti);
+        }
+        let (mode, sort) = self.view_for(&loc);
+        let show_hidden = self.s.show_hidden;
+        let t = &mut self.tabs[ti];
+        t.cancel.store(true, Ordering::Relaxed);
+        t.cancel = Arc::new(AtomicBool::new(false));
+        t.req = next_req();
+        t.loc = loc.clone();
+        t.clear_contents();
+        t.mode = mode;
+        t.sort = sort;
+        t.address_edit = None;
+        t.load_started = Instant::now();
+        t.search_text = match &loc {
+            Location::Search { query, .. } => query.clone(),
+            _ => String::new(),
+        };
+        t.search_changed = None;
+        let (tab, req, cancel) = (t.id, t.req, t.cancel.clone());
+        match &loc {
+            Location::Folder(p) => {
+                t.loading = true;
+                listing::request(ListRequest {
+                    tab,
+                    req,
+                    path: p.clone(),
+                    use_cache: true,
+                    cancel,
+                });
+            }
+            Location::Search { root, query } => {
+                t.loading = true;
+                let scope = search_scope(root);
+                search::start(tab, req, scope, Matcher::parse(query), show_hidden, cancel);
+            }
+            Location::Gallery => {
+                t.loading = true;
+                search::start(
+                    tab,
+                    req,
+                    crate::fs::known::pictures_dir(),
+                    Matcher::images(),
+                    show_hidden,
+                    cancel,
+                );
+            }
+            Location::RecycleBin => {
+                t.loading = true;
+                list_trash(tab, req);
+            }
+            Location::Home => {
+                self.recent = db::get_recent(40);
+            }
+            Location::ThisPc => {
+                crate::fs::drives::refresh_async();
+            }
+        }
+        if ti == self.active {
+            crate::thumbs::new_generation();
+            self.preview_reset();
+        }
+        self.update_watches();
+    }
+
+    /// Re-reads the current location. `silent` keeps the current content
+    /// on screen until the new listing is complete (used for auto refresh).
+    pub fn refresh(&mut self, ti: usize, silent: bool) {
+        let t = &mut self.tabs[ti];
+        match t.loc.clone() {
+            Location::Folder(p) => {
+                t.cancel.store(true, Ordering::Relaxed);
+                t.cancel = Arc::new(AtomicBool::new(false));
+                t.req = next_req();
+                t.loading = true;
+                t.snapshot = !t.entries.is_empty();
+                t.pending.clear();
+                t.error = None;
+                if !silent {
+                    listing::invalidate(&p);
+                }
+                listing::request(ListRequest {
+                    tab: t.id,
+                    req: t.req,
+                    path: p,
+                    use_cache: false,
+                    cancel: t.cancel.clone(),
+                });
+            }
+            Location::Home => {
+                self.recent = db::get_recent(40);
+            }
+            Location::ThisPc => crate::fs::drives::refresh_async(),
+            loc => {
+                let selected = t.selected_paths();
+                self.load(ti, loc);
+                self.tabs[ti].select_after_load = selected;
+            }
+        }
+    }
+
+    pub fn go_back(&mut self, ti: usize) {
+        let t = &mut self.tabs[ti];
+        if let Some(loc) = t.back.pop() {
+            let cur = t.loc.clone();
+            t.forward.push(cur.clone());
+            self.load(ti, loc);
+            if let Location::Folder(p) = cur {
+                self.tabs[ti].select_after_load = vec![p];
+            }
+        }
+    }
+
+    pub fn go_forward(&mut self, ti: usize) {
+        let t = &mut self.tabs[ti];
+        if let Some(loc) = t.forward.pop() {
+            let cur = t.loc.clone();
+            t.back.push(cur);
+            self.load(ti, loc);
+        }
+    }
+
+    pub fn go_up(&mut self, ti: usize) {
+        let cur = self.tabs[ti].loc.clone();
+        if let Some(parent) = cur.parent() {
+            self.navigate(ti, parent, true);
+            if let Location::Folder(p) = cur {
+                self.tabs[ti].select_after_load = vec![p];
+            }
+        }
+    }
+
+    pub fn update_watches(&mut self) {
+        let dirs: HashSet<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.loc.path().map(Path::to_path_buf))
+            .collect();
+        crate::fs::watcher::set_watched(dirs);
+    }
+
+    // -----------------------------------------------------------------------
+    // Opening items
+
+    fn open_entries(&mut self, ti: usize, idxs: Vec<u32>, new_tab: bool) {
+        let entries: Vec<FileEntry> = idxs
+            .iter()
+            .filter_map(|&i| self.tabs[ti].entries.get(i as usize).cloned())
+            .collect();
+        let in_trash = matches!(self.tabs[ti].loc, Location::RecycleBin);
+        let mut navigated = false;
+        for e in entries {
+            if in_trash {
+                self.dialog = Some(self.make_props(vec![e.path.clone()], Some(e)));
+                return;
+            }
+            if e.is_dir {
+                if new_tab || navigated {
+                    self.open_tab(Location::Folder(e.path.clone()), false);
+                } else {
+                    navigated = true;
+                    self.navigate(ti, Location::Folder(e.path.clone()), true);
+                }
+            } else {
+                self.open_file(&e.path);
+            }
+        }
+    }
+
+    pub fn open_file(&mut self, path: &Path) {
+        match crate::platform::open_path(path) {
+            Ok(()) => {
+                db::send(db::DbCmd::AddRecent {
+                    path: path.to_string_lossy().into_owned(),
+                    is_dir: false,
+                    ts: util::now_unix(),
+                });
+            }
+            Err(e) => self.error(t("Error"), format!("{}\n{}", path.display(), e)),
+        }
+    }
+
+    pub fn error(&mut self, title: &str, message: String) {
+        self.dialog = Some(Dialog::Error {
+            title: title.to_string(),
+            message,
+        });
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toasts.push((msg.into(), Instant::now()));
+    }
+
+    // -----------------------------------------------------------------------
+    // Preview pane
+
+    pub fn preview_reset(&mut self) {
+        self.preview = PreviewState::default();
+    }
+
+    /// Requests a preview for the current single selection if the pane is visible.
+    pub fn update_preview(&mut self) {
+        if !(self.s.preview_pane || self.s.details_pane) {
+            return;
+        }
+        let sel = self.tab().single_selected().cloned();
+        let path = sel.as_ref().filter(|e| !e.is_dir).map(|e| e.path.clone());
+        if path == self.preview.path {
+            return;
+        }
+        self.preview = PreviewState::default();
+        if let Some(e) = sel.filter(|e| !e.is_dir) {
+            self.preview.path = Some(e.path.clone());
+            self.preview.loading = true;
+            self.preview.req = crate::preview::request(e.path.clone(), e.ext.to_string(), e.size);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Events from workers
+
+    pub fn process_events(&mut self, ctx: &egui::Context) {
+        let events = crate::events::drain(2000);
+        for ev in events {
+            match ev {
+                AppEvent::ListSnapshot { tab, req, entries } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
+                        if t.entries.is_empty() {
+                            t.append((*entries).clone());
+                            t.snapshot = true;
+                            apply_select_after_load(t);
+                        }
+                    }
+                }
+                AppEvent::ListBatch { tab, req, entries } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
+                        if t.snapshot {
+                            t.pending.extend(entries);
+                        } else {
+                            t.append(entries);
+                        }
+                    }
+                }
+                AppEvent::ListDone { tab, req, error } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
+                        if std::env::var_os("FEN_STARTUP_TIMING").is_some() {
+                            eprintln!(
+                                "listed {:?}: {} entries in {:?}",
+                                t.loc.path(),
+                                t.entries.len() + t.pending.len(),
+                                t.load_started.elapsed()
+                            );
+                        }
+                        t.loading = false;
+                        if t.snapshot {
+                            if error.is_none() {
+                                let pending = std::mem::take(&mut t.pending);
+                                t.replace_entries(pending);
+                            }
+                            t.snapshot = false;
+                        }
+                        if let Some(e) = error {
+                            if t.entries.is_empty() {
+                                t.error = Some(e);
+                            }
+                        }
+                        t.view_dirty = true;
+                        apply_select_after_load(t);
+                    }
+                }
+                AppEvent::TrashListed {
+                    tab,
+                    req,
+                    entries,
+                    items,
+                    error,
+                } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
+                        let selected = t.selected_paths();
+                        t.clear_contents();
+                        t.loading = false;
+                        t.append(entries);
+                        t.trash = items;
+                        t.error = error;
+                        t.select_paths(&selected);
+                    }
+                }
+                AppEvent::SearchBatch { tab, req, entries } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
+                        t.append(entries);
+                    }
+                }
+                AppEvent::SearchDone { tab, req, from_index } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
+                        t.loading = false;
+                        t.from_index = from_index;
+                        t.view_dirty = true;
+                        apply_select_after_load(t);
+                    }
+                }
+                AppEvent::DirChanged(dir) => {
+                    if self.tree.children.contains_key(&dir) {
+                        self.tree.children.remove(&dir);
+                        self.tree.requested.remove(&dir);
+                    }
+                    crate::thumbs::invalidate(&dir);
+                    if self
+                        .tabs
+                        .iter()
+                        .any(|t| t.loc.path().is_some_and(|p| util::paths_equal(p, &dir)))
+                    {
+                        self.dirty_dirs.entry(dir).or_insert_with(Instant::now);
+                    }
+                }
+                AppEvent::TreeChildren { path, dirs } => {
+                    self.tree.children.insert(path, dirs);
+                }
+                AppEvent::Drives(d) => self.drives = d,
+                AppEvent::OpFinished {
+                    error,
+                    refresh,
+                    select,
+                } => {
+                    if let Some(e) = error {
+                        self.error(t("Error"), e);
+                    }
+                    for (ti, tab) in self.tabs.iter_mut().enumerate() {
+                        if let Some(p) = tab.loc.path() {
+                            if refresh.iter().any(|r| util::paths_equal(r, p)) {
+                                let here: Vec<PathBuf> = select
+                                    .iter()
+                                    .filter(|s| s.parent().is_some_and(|sp| util::paths_equal(sp, p)))
+                                    .cloned()
+                                    .collect();
+                                if !here.is_empty() && ti == self.active {
+                                    tab.select_after_load = here;
+                                }
+                                self.dirty_dirs.insert(p.to_path_buf(), Instant::now() - Duration::from_secs(1));
+                            }
+                        }
+                        if matches!(tab.loc, Location::RecycleBin) {
+                            self.dirty_dirs.insert(PathBuf::from("::recycle"), Instant::now());
+                        }
+                    }
+                    crate::fs::drives::refresh_async();
+                }
+                AppEvent::Conflict(req) => {
+                    self.conflict = Some(ConflictUi {
+                        req,
+                        apply_all: false,
+                    });
+                }
+                AppEvent::FolderStats {
+                    id,
+                    size,
+                    files,
+                    dirs,
+                    done,
+                } => {
+                    if let Some(Dialog::Properties(p)) = &mut self.dialog {
+                        if p.id == id {
+                            p.size = size;
+                            p.files = files;
+                            p.dirs = dirs;
+                            p.done = done;
+                        }
+                    }
+                }
+                AppEvent::Preview(r) => {
+                    if Some(&r.path) == self.preview.path.as_ref() && r.req == self.preview.req {
+                        self.preview.loading = false;
+                        match r.data {
+                            crate::preview::PreviewData::Image { w, h, rgba, orig } => {
+                                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                                self.preview.tex = Some(ctx.load_texture(
+                                    "preview",
+                                    img,
+                                    egui::TextureOptions {
+                                        mipmap_mode: Some(egui::TextureFilter::Linear),
+                                        ..egui::TextureOptions::LINEAR
+                                    },
+                                ));
+                                self.preview.dims = orig.or(Some((w, h)));
+                            }
+                            crate::preview::PreviewData::Text(s) => self.preview.text = Some(s),
+                            crate::preview::PreviewData::Unsupported { dims } => {
+                                self.preview.unsupported = true;
+                                self.preview.dims = dims;
+                            }
+                        }
+                    }
+                }
+                AppEvent::Toast(s) => self.toast(s),
+                AppEvent::Fonts(list) => crate::ui::fonts::add_fallbacks(ctx, list),
+            }
+        }
+
+        // Debounced auto-refresh of changed folders.
+        let now = Instant::now();
+        let ready: Vec<PathBuf> = self
+            .dirty_dirs
+            .iter()
+            .filter(|(_, t)| now.duration_since(**t) > Duration::from_millis(250))
+            .map(|(p, _)| p.clone())
+            .collect();
+        for dir in ready {
+            self.dirty_dirs.remove(&dir);
+            for ti in 0..self.tabs.len() {
+                let hit = match &self.tabs[ti].loc {
+                    Location::Folder(p) => util::paths_equal(p, &dir),
+                    Location::RecycleBin => dir == Path::new("::recycle"),
+                    _ => false,
+                };
+                if hit && !self.tabs[ti].loading {
+                    self.refresh(ti, true);
+                }
+            }
+        }
+        if !self.dirty_dirs.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+
+        // Re-sort while streaming (throttled), immediately when idle.
+        let show_hidden = self.s.show_hidden;
+        let mut changed_active = false;
+        for (ti, t) in self.tabs.iter_mut().enumerate() {
+            if t.view_dirty {
+                let throttle = if t.loading && t.view.len() > 2000 {
+                    Duration::from_millis(300)
+                } else {
+                    Duration::ZERO
+                };
+                if t.last_rebuild.elapsed() >= throttle || !t.loading {
+                    t.rebuild_view(show_hidden);
+                    if ti == self.active {
+                        changed_active = true;
+                    }
+                } else {
+                    ctx.request_repaint_after(throttle);
+                }
+            }
+        }
+        if changed_active {
+            self.update_preview();
+        }
+
+        // Debounced search-as-you-type.
+        let t = &self.tabs[self.active];
+        if let Some(at) = t.search_changed {
+            if at.elapsed() > Duration::from_millis(220) {
+                let q = t.search_text.clone();
+                self.tabs[self.active].search_changed = None;
+                self.exec(Cmd::Search(q), ctx);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        }
+
+        // Toasts expiry.
+        self.toasts.retain(|(_, at)| at.elapsed() < Duration::from_secs(4));
+        if !self.toasts.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+
+        // Settings autosave.
+        if let Some(at) = self.settings_dirty {
+            if at.elapsed() > Duration::from_secs(1) {
+                self.save_settings();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+
+        // Clipboard polling (enables "Paste" when Explorer copied files).
+        if self.last_clip_poll.elapsed() > Duration::from_millis(700) {
+            self.last_clip_poll = Instant::now();
+            self.clipboard_has_files = crate::platform::clipboard_has_files();
+        }
+
+        // Keep running ops visible.
+        if !ops::active().is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if crate::index::status().crawling.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    pub fn save_settings(&mut self) {
+        self.settings_dirty = None;
+        self.s.tabs = self
+            .tabs
+            .iter()
+            .map(|t| t.loc.search_root().to_key())
+            .collect();
+        self.s.active_tab = self.active;
+        self.s.save();
+    }
+
+    // -----------------------------------------------------------------------
+    // Commands
+
+    pub fn run_cmds(&mut self, ctx: &egui::Context) {
+        let cmds = std::mem::take(&mut self.cmds);
+        for c in cmds {
+            self.exec(c, ctx);
+        }
+    }
+
+    pub fn exec(&mut self, cmd: Cmd, ctx: &egui::Context) {
+        let ti = self.active;
+        match cmd {
+            Cmd::Navigate(loc) => self.navigate(ti, loc, true),
+            Cmd::NavigateNoHistory(loc) => self.load(ti, loc),
+            Cmd::Back => self.go_back(ti),
+            Cmd::Forward => self.go_forward(ti),
+            Cmd::Up => self.go_up(ti),
+            Cmd::Refresh => {
+                if matches!(self.tab().loc, Location::Folder(_)) {
+                    crate::thumbs::new_generation();
+                }
+                self.refresh(ti, false)
+            }
+            Cmd::NewTab(loc) => {
+                let loc = loc.unwrap_or(Location::Home);
+                self.open_tab(loc, true);
+                self.preview_reset();
+            }
+            Cmd::CloseTab(i) => self.close_tab(i, ctx),
+            Cmd::CloseOtherTabs(i) => {
+                let keep = self.tabs.remove(i);
+                for t in &self.tabs {
+                    t.cancel.store(true, Ordering::Relaxed);
+                }
+                self.tabs = vec![keep];
+                self.active = 0;
+                self.update_watches();
+            }
+            Cmd::DuplicateTab(i) => {
+                let loc = self.tabs[i].loc.clone();
+                self.open_tab(loc, true);
+            }
+            Cmd::SelectTab(i) => {
+                if i < self.tabs.len() && i != self.active {
+                    self.active = i;
+                    crate::thumbs::new_generation();
+                    self.preview_reset();
+                    self.update_preview();
+                }
+            }
+            Cmd::NewWindow(p) => crate::platform::spawn_new_window(p.as_deref()),
+            Cmd::OpenSelected { new_tab } => {
+                let idxs = self.tab().selected_indices();
+                self.open_entries(ti, idxs, new_tab);
+            }
+            Cmd::OpenPath(p) => {
+                if p.is_dir() {
+                    self.navigate(ti, Location::Folder(p), true);
+                } else {
+                    self.open_file(&p);
+                }
+            }
+            Cmd::OpenInNewTab(p) => {
+                self.open_tab(Location::Folder(p), false);
+            }
+            Cmd::OpenWith(p) => {
+                if let Err(e) = crate::platform::open_with(&p) {
+                    self.error(t("Error"), e);
+                }
+            }
+            Cmd::RunAsAdmin(p) => {
+                if let Err(e) = crate::platform::run_as_admin(&p) {
+                    self.error(t("Error"), e);
+                }
+            }
+            Cmd::OpenTerminal(p) => crate::platform::open_terminal(&p),
+            Cmd::OpenLocation(p) => {
+                if let Some(parent) = p.parent() {
+                    self.navigate(ti, Location::Folder(parent.to_path_buf()), true);
+                    self.tabs[ti].select_after_load = vec![p];
+                }
+            }
+            Cmd::Cut | Cmd::Copy => {
+                let cut = matches!(cmd, Cmd::Cut);
+                let paths = self.tab().selected_paths();
+                if paths.is_empty() || matches!(self.tab().loc, Location::RecycleBin) {
+                    return;
+                }
+                crate::platform::set_clipboard_files(&paths, cut);
+                self.clip = Some(Clip { paths, cut });
+            }
+            Cmd::Paste => {
+                if let Some(dir) = self.tab().loc.target_dir().map(Path::to_path_buf) {
+                    self.paste_into(dir);
+                }
+            }
+            Cmd::PasteInto(dir) => self.paste_into(dir),
+            Cmd::CopyPath => {
+                let paths = self.tab().selected_paths();
+                let paths = if paths.is_empty() {
+                    self.tab().loc.path().map(|p| vec![p.to_path_buf()]).unwrap_or_default()
+                } else {
+                    paths
+                };
+                if !paths.is_empty() {
+                    let text = paths
+                        .iter()
+                        .map(|p| format!("\"{}\"", p.display()))
+                        .collect::<Vec<_>>()
+                        .join("\r\n");
+                    ctx.copy_text(text);
+                    self.toast(t("Path copied to clipboard"));
+                }
+            }
+            Cmd::Delete { permanent } => {
+                if matches!(self.tab().loc, Location::RecycleBin) {
+                    if self.tab().sel_count > 0 {
+                        self.dialog = Some(Dialog::ConfirmPurge { all: false });
+                    }
+                    return;
+                }
+                let paths = self.tab().selected_paths();
+                if paths.is_empty() {
+                    return;
+                }
+                if permanent || self.s.confirm_delete {
+                    self.dialog = Some(Dialog::ConfirmDelete { paths, permanent });
+                } else {
+                    self.exec(Cmd::DoDelete { paths, permanent }, ctx);
+                }
+            }
+            Cmd::DoDelete { paths, permanent } => {
+                // Optimistic UI: hide deleted items right away.
+                let set: HashSet<&PathBuf> = paths.iter().collect();
+                let t = self.tab_mut();
+                let remaining: Vec<FileEntry> = t
+                    .entries
+                    .iter()
+                    .filter(|e| !set.contains(&e.path))
+                    .cloned()
+                    .collect();
+                t.replace_entries(remaining);
+                t.clear_selection();
+                ops::start(Op::Delete { paths, permanent });
+            }
+            Cmd::Rename => {
+                let t = self.tab_mut();
+                if matches!(t.loc, Location::RecycleBin) {
+                    return;
+                }
+                let idx = t
+                    .focus
+                    .filter(|f| t.is_selected(*f))
+                    .or_else(|| t.selected_indices().first().copied());
+                if let Some(idx) = idx {
+                    let e = &t.entries[idx as usize];
+                    t.rename = Some(Rename {
+                        idx,
+                        path: e.path.clone(),
+                        text: e.name.to_string(),
+                        init: true,
+                    });
+                    t.focus = Some(idx);
+                    t.scroll_to_focus = true;
+                }
+            }
+            Cmd::CommitRename => self.commit_rename(),
+            Cmd::NewFolder | Cmd::NewTextFile => {
+                let Some(dir) = self.tab().loc.target_dir().map(Path::to_path_buf) else {
+                    return;
+                };
+                let r = if matches!(cmd, Cmd::NewFolder) {
+                    ops::new_folder(&dir)
+                } else {
+                    ops::new_text_file(&dir)
+                };
+                match r {
+                    Ok(p) => {
+                        if let Some(e) = FileEntry::from_path(&p) {
+                            let t = self.tab_mut();
+                            t.append(vec![e]);
+                            let sh = t.show_hidden;
+                            t.rebuild_view(sh);
+                            let idx = (t.entries.len() - 1) as u32;
+                            t.select_only(idx);
+                            t.scroll_to_focus = true;
+                            t.rename = Some(Rename {
+                                idx,
+                                path: p.clone(),
+                                text: util::file_name_of(&p),
+                                init: true,
+                            });
+                        }
+                    }
+                    Err(e) => self.error(t("Error"), e),
+                }
+            }
+            Cmd::SelectAll => self.tab_mut().select_all(),
+            Cmd::SelectNone => self.tab_mut().clear_selection(),
+            Cmd::InvertSelection => self.tab_mut().invert_selection(),
+            Cmd::Properties(paths) => {
+                let paths = if paths.is_empty() {
+                    self.tab().loc.path().map(|p| vec![p.to_path_buf()]).unwrap_or_default()
+                } else {
+                    paths
+                };
+                if paths.is_empty() {
+                    return;
+                }
+                if paths.len() == 1
+                    && crate::platform::has_native_properties()
+                    && !matches!(self.tab().loc, Location::RecycleBin)
+                    && crate::platform::show_properties(&paths[0])
+                {
+                    return;
+                }
+                let entry = if paths.len() == 1 {
+                    FileEntry::from_path(&paths[0]).or_else(|| {
+                        self.tab()
+                            .entries
+                            .iter()
+                            .find(|e| e.path == paths[0])
+                            .cloned()
+                    })
+                } else {
+                    None
+                };
+                self.dialog = Some(self.make_props(paths, entry));
+            }
+            Cmd::NativeMenu(paths) => {
+                if !paths.is_empty() {
+                    if let Err(e) = crate::platform::show_native_context_menu(&paths) {
+                        self.error(t("Error"), e);
+                    }
+                    self.dirty_dirs.extend(
+                        self.tab().loc.path().map(|p| (p.to_path_buf(), Instant::now())),
+                    );
+                }
+            }
+            Cmd::Pin(p) => {
+                if !self.pins.iter().any(|x| util::paths_equal(x, &p)) {
+                    self.pins.push(p);
+                    self.save_pins();
+                }
+            }
+            Cmd::Unpin(p) => {
+                self.pins.retain(|x| !util::paths_equal(x, &p));
+                self.save_pins();
+            }
+            Cmd::SetView(mode) => {
+                self.tab_mut().mode = mode;
+                self.tab_mut().scroll_to_focus = true;
+                if matches!(self.tab().loc, Location::Folder(_)) {
+                    self.remember_view(ti);
+                }
+            }
+            Cmd::SetSort(col) => {
+                let t = self.tab_mut();
+                if t.sort.column == col {
+                    t.sort.ascending = !t.sort.ascending;
+                } else {
+                    t.sort.column = col;
+                    t.sort.ascending = !matches!(col, SortColumn::Modified | SortColumn::Created | SortColumn::Deleted | SortColumn::Size);
+                }
+                t.view_dirty = true;
+                t.scroll_to_focus = true;
+                self.remember_view(ti);
+            }
+            Cmd::SetSortAscending(asc) => {
+                let t = self.tab_mut();
+                t.sort.ascending = asc;
+                t.view_dirty = true;
+                self.remember_view(ti);
+            }
+            Cmd::ToggleNavPane => {
+                self.s.nav_pane = !self.s.nav_pane;
+                self.mark_settings_dirty();
+            }
+            Cmd::TogglePreview => {
+                self.s.preview_pane = !self.s.preview_pane;
+                if self.s.preview_pane {
+                    self.s.details_pane = false;
+                }
+                self.preview_reset();
+                self.update_preview();
+                self.mark_settings_dirty();
+            }
+            Cmd::ToggleDetails => {
+                self.s.details_pane = !self.s.details_pane;
+                if self.s.details_pane {
+                    self.s.preview_pane = false;
+                }
+                self.preview_reset();
+                self.update_preview();
+                self.mark_settings_dirty();
+            }
+            Cmd::ToggleHidden => {
+                self.s.show_hidden = !self.s.show_hidden;
+                for t in &mut self.tabs {
+                    t.view_dirty = true;
+                }
+                self.tree.children.clear();
+                self.tree.requested.clear();
+                self.mark_settings_dirty();
+            }
+            Cmd::ToggleExtensions => {
+                self.s.show_extensions = !self.s.show_extensions;
+                self.mark_settings_dirty();
+            }
+            Cmd::ToggleCheckboxes => {
+                self.s.checkboxes = !self.s.checkboxes;
+                self.mark_settings_dirty();
+            }
+            Cmd::ToggleCompact => {
+                self.s.compact = !self.s.compact;
+                self.mark_settings_dirty();
+            }
+            Cmd::Search(q) => {
+                let q = q.trim().to_string();
+                let cur = self.tab().loc.clone();
+                if q.is_empty() {
+                    if let Location::Search { root, .. } = cur {
+                        self.load(ti, *root);
+                    }
+                    return;
+                }
+                let root = cur.search_root().clone();
+                if matches!(root, Location::RecycleBin) {
+                    return;
+                }
+                let new = Location::Search {
+                    root: Box::new(root),
+                    query: q,
+                };
+                if new == cur {
+                    return;
+                }
+                if cur.is_search() {
+                    self.load(ti, new);
+                } else {
+                    self.navigate(ti, new, true);
+                }
+            }
+            Cmd::Undo => match ops::undo() {
+                Ok(dirs) => {
+                    for d in dirs {
+                        self.dirty_dirs.insert(d, Instant::now() - Duration::from_secs(1));
+                    }
+                }
+                Err(e) => self.error(t("Error"), e),
+            },
+            Cmd::Options => self.dialog = Some(Dialog::Options),
+            Cmd::RestoreSelected | Cmd::RestoreAll | Cmd::PurgeSelected => {
+                let t = self.tab();
+                let items: Vec<trash::TrashItem> = if matches!(cmd, Cmd::RestoreAll) {
+                    t.trash.clone()
+                } else {
+                    t.selected_indices()
+                        .into_iter()
+                        .filter_map(|i| t.trash.get(i as usize).cloned())
+                        .collect()
+                };
+                if items.is_empty() {
+                    return;
+                }
+                if matches!(cmd, Cmd::PurgeSelected) {
+                    ops::start(Op::Purge(items));
+                } else {
+                    ops::start(Op::Restore(items));
+                }
+            }
+            Cmd::EmptyTrash => self.dialog = Some(Dialog::ConfirmPurge { all: true }),
+            Cmd::DoPurge { all } => {
+                if all {
+                    std::thread::spawn(|| {
+                        if let Ok(items) = trash::os_limited::list() {
+                            if !items.is_empty() {
+                                ops::start(Op::Purge(items));
+                            }
+                        }
+                    });
+                } else {
+                    self.exec(Cmd::PurgeSelected, ctx);
+                }
+            }
+            Cmd::Drop { paths, dest, copy } => {
+                let paths: Vec<PathBuf> = paths
+                    .into_iter()
+                    .filter(|p| !util::paths_equal(p, &dest) && !p.parent().is_some_and(|pp| util::paths_equal(pp, &dest) && !copy))
+                    .collect();
+                if paths.is_empty() {
+                    return;
+                }
+                if copy {
+                    ops::start(Op::Copy { srcs: paths, dest });
+                } else {
+                    ops::start(Op::Move { srcs: paths, dest });
+                }
+            }
+            Cmd::ExpandTree(p) => {
+                if self.tree.expanded.contains(&p) {
+                    self.tree.expanded.remove(&p);
+                } else {
+                    self.tree.expanded.insert(p.clone());
+                    self.request_tree(&p);
+                }
+            }
+            Cmd::RemoveRecent(p) => {
+                db::send(db::DbCmd::RemoveRecent(p.clone()));
+                self.recent.retain(|r| r.path != p);
+            }
+            Cmd::ClearRecent => {
+                db::send(db::DbCmd::ClearRecent);
+                self.recent.clear();
+            }
+            Cmd::Toast(s) => self.toast(s),
+        }
+    }
+
+    pub fn request_tree(&mut self, p: &Path) {
+        if !self.tree.children.contains_key(p) && self.tree.requested.insert(p.to_path_buf()) {
+            listing::request_tree_children(p.to_path_buf());
+        }
+    }
+
+    fn save_pins(&mut self) {
+        db::send(db::DbCmd::SetPins(
+            self.pins.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        ));
+    }
+
+    fn paste_into(&mut self, dir: PathBuf) {
+        // System clipboard first (files copied in Windows Explorer), then ours.
+        let (paths, cut) = match crate::platform::get_clipboard_files() {
+            Some((p, cut)) if !p.is_empty() => (p, cut),
+            _ => match &self.clip {
+                Some(c) => (c.paths.clone(), c.cut),
+                None => return,
+            },
+        };
+        if cut {
+            ops::start(Op::Move { srcs: paths, dest: dir });
+            self.clip = None;
+            crate::platform::set_clipboard_files(&[], false);
+        } else {
+            ops::start(Op::Copy { srcs: paths, dest: dir });
+        }
+    }
+
+    pub fn commit_rename(&mut self) {
+        let Some(r) = self.tab_mut().rename.take() else { return };
+        let old_name = util::file_name_of(&r.path);
+        if r.text.trim().is_empty() || r.text == old_name {
+            return;
+        }
+        match ops::rename(&r.path, &r.text) {
+            Ok(newp) => {
+                if let Some(e) = FileEntry::from_path(&newp) {
+                    let t = self.tab_mut();
+                    if let Some(slot) = t.entries.get_mut(r.idx as usize) {
+                        *slot = e;
+                    }
+                    t.view_dirty = true;
+                    t.select_only(r.idx);
+                    t.scroll_to_focus = true;
+                }
+            }
+            Err(e) => self.error(t("Rename"), e),
+        }
+    }
+
+    fn make_props(&self, paths: Vec<PathBuf>, entry: Option<FileEntry>) -> Dialog {
+        let id = NEXT_PROPS.fetch_add(1, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let dims = entry
+            .as_ref()
+            .filter(|e| crate::model::FileKind::from_ext(&e.ext) == crate::model::FileKind::Image)
+            .and_then(|e| crate::imaging::dimensions(&e.path));
+        let in_trash = entry.as_ref().is_some_and(|e| e.extra.as_ref().is_some_and(|x| x.trash_id.is_some()));
+        if !in_trash {
+            let ps = paths.clone();
+            let c = cancel.clone();
+            std::thread::spawn(move || {
+                let (size, files, dirs) = crate::fs::walk::measure(&ps, &c, |size, files, dirs| {
+                    crate::events::emit(AppEvent::FolderStats {
+                        id,
+                        size,
+                        files,
+                        dirs,
+                        done: false,
+                    });
+                });
+                crate::events::emit(AppEvent::FolderStats {
+                    id,
+                    size,
+                    files,
+                    dirs,
+                    done: true,
+                });
+            });
+        }
+        Dialog::Properties(PropsState {
+            id,
+            paths,
+            size: entry.as_ref().map_or(0, |e| e.size),
+            entry,
+            files: 0,
+            dirs: 0,
+            done: in_trash,
+            cancel,
+            dims,
+        })
+    }
+
+    pub fn reply_conflict(&mut self, choice: ConflictChoice) {
+        if let Some(c) = self.conflict.take() {
+            let _ = c.req.reply.send((choice, c.apply_all));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Keyboard
+
+    pub fn handle_keys(&mut self, ctx: &egui::Context) {
+        let text_focus = ctx.egui_wants_keyboard_input();
+        let modal = self.dialog.is_some() || self.conflict.is_some();
+        let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
+        // Exact modifier matching (egui's consume_shortcut ignores extra Shift/Alt,
+        // which would make Ctrl+Shift+N trigger Ctrl+N).
+        let consume = |s: KeyboardShortcut| {
+            ctx.input_mut(|i| {
+                let mut hit = false;
+                i.events.retain(|e| {
+                    let is = matches!(e, egui::Event::Key { key, modifiers, pressed: true, .. }
+                        if *key == s.logical_key
+                            && modifiers.alt == s.modifiers.alt
+                            && modifiers.shift == s.modifiers.shift
+                            && modifiers.command == s.modifiers.command);
+                    hit |= is;
+                    !is
+                });
+                hit
+            })
+        };
+        let none = Modifiers::NONE;
+        let ctrl = Modifiers::COMMAND;
+        let shift = Modifiers::SHIFT;
+        let alt = Modifiers::ALT;
+        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+
+        if modal {
+            return;
+        }
+        // Mouse back/forward buttons.
+        let (b1, b2) = ctx.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Extra1),
+                i.pointer.button_pressed(egui::PointerButton::Extra2),
+            )
+        });
+        if b1 {
+            self.cmds.push(Cmd::Back);
+        }
+        if b2 {
+            self.cmds.push(Cmd::Forward);
+        }
+
+        // Shortcuts that work everywhere (even with a text field focused).
+        if consume(sc(ctrl, Key::T)) {
+            self.cmds.push(Cmd::NewTab(None));
+        }
+        if consume(sc(ctrl, Key::W)) || consume(sc(ctrl, Key::F4)) {
+            self.cmds.push(Cmd::CloseTab(self.active));
+        }
+        if consume(sc(ctrl, Key::N)) {
+            self.cmds.push(Cmd::NewWindow(self.tab().loc.path().map(Path::to_path_buf)));
+        }
+        if consume(sc(ctrl_shift, Key::N)) {
+            self.cmds.push(Cmd::NewFolder);
+        }
+        if consume(sc(ctrl, Key::Tab)) && !self.tabs.is_empty() {
+            self.cmds.push(Cmd::SelectTab((self.active + 1) % self.tabs.len()));
+        }
+        if consume(sc(ctrl_shift, Key::Tab)) && !self.tabs.is_empty() {
+            self.cmds.push(Cmd::SelectTab((self.active + self.tabs.len() - 1) % self.tabs.len()));
+        }
+        if consume(sc(alt, Key::ArrowLeft)) {
+            self.cmds.push(Cmd::Back);
+        }
+        if consume(sc(alt, Key::ArrowRight)) {
+            self.cmds.push(Cmd::Forward);
+        }
+        if consume(sc(alt, Key::ArrowUp)) {
+            self.cmds.push(Cmd::Up);
+        }
+        if consume(sc(none, Key::F5)) || consume(sc(ctrl, Key::R)) {
+            self.cmds.push(Cmd::Refresh);
+        }
+        if consume(sc(ctrl, Key::L)) || consume(sc(alt, Key::D)) || consume(sc(none, Key::F4)) {
+            let t = self.tab_mut();
+            t.address_edit = Some(
+                t.loc
+                    .path()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| t.loc.title()),
+            );
+            t.address_focus_pending = true;
+        }
+        if consume(sc(ctrl, Key::F)) || consume(sc(ctrl, Key::E)) || consume(sc(none, Key::F3)) {
+            self.focus_search = true;
+        }
+        if consume(sc(alt, Key::P)) {
+            self.cmds.push(Cmd::TogglePreview);
+        }
+        if consume(sc(Modifiers::ALT | Modifiers::SHIFT, Key::P)) {
+            self.cmds.push(Cmd::ToggleDetails);
+        }
+        for (k, n) in [
+            (Key::Num1, 0),
+            (Key::Num2, 1),
+            (Key::Num3, 2),
+            (Key::Num4, 3),
+            (Key::Num5, 4),
+            (Key::Num6, 5),
+            (Key::Num7, 6),
+            (Key::Num8, 7),
+        ] {
+            if consume(sc(ctrl_shift, k)) {
+                self.cmds.push(Cmd::SetView(ViewMode::ALL[n]));
+            }
+        }
+        if consume(sc(alt, Key::Enter)) {
+            self.cmds.push(Cmd::Properties(self.tab().selected_paths()));
+        }
+        if consume(sc(ctrl_shift, Key::C)) {
+            self.cmds.push(Cmd::CopyPath);
+        }
+
+        if text_focus {
+            return;
+        }
+        // Shortcuts acting on the file view.
+        let browsing = !matches!(self.tab().loc, Location::Home | Location::ThisPc);
+        if consume(sc(none, Key::Backspace)) {
+            self.cmds.push(Cmd::Back);
+        }
+        if !browsing {
+            return;
+        }
+        if consume(sc(ctrl, Key::A)) {
+            self.cmds.push(Cmd::SelectAll);
+        }
+        if consume(sc(ctrl, Key::C)) {
+            self.cmds.push(Cmd::Copy);
+        }
+        if consume(sc(ctrl, Key::X)) {
+            self.cmds.push(Cmd::Cut);
+        }
+        if consume(sc(ctrl, Key::V)) {
+            self.cmds.push(Cmd::Paste);
+        }
+        if consume(sc(ctrl, Key::Z)) {
+            self.cmds.push(Cmd::Undo);
+        }
+        if consume(sc(shift, Key::Delete)) {
+            self.cmds.push(Cmd::Delete { permanent: true });
+        }
+        if consume(sc(none, Key::Delete)) || consume(sc(ctrl, Key::D)) {
+            self.cmds.push(Cmd::Delete { permanent: false });
+        }
+        if consume(sc(shift, Key::F10)) && crate::platform::has_native_context_menu() {
+            self.cmds.push(Cmd::NativeMenu(self.tab().selected_paths()));
+        }
+        if consume(sc(none, Key::F2)) {
+            self.cmds.push(Cmd::Rename);
+        }
+        if consume(sc(none, Key::Escape)) {
+            self.tab_mut().clear_selection();
+        }
+        if consume(sc(none, Key::Enter)) {
+            self.cmds.push(Cmd::OpenSelected { new_tab: false });
+        }
+        if consume(sc(ctrl, Key::Enter)) {
+            self.cmds.push(Cmd::OpenSelected { new_tab: true });
+        }
+
+        // Arrow navigation.
+        let mods = ctx.input(|i| i.modifiers);
+        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+        let t = &mut self.tabs[self.active];
+        let n = t.view.len();
+        if n == 0 {
+            return;
+        }
+        let lay = t.layout;
+        let cols = lay.cols.max(1);
+        let page = lay.rows_per_page.max(1);
+        let cur = t.focus_pos();
+        let mut target: Option<usize> = None;
+        let (step_lr, step_ud) = if lay.column_major { (page, 1) } else { (1, cols) };
+        let grid = lay.column_major || cols > 1;
+        if pressed(Key::ArrowDown) {
+            target = Some(cur.map_or(0, |c| (c + step_ud).min(n - 1)));
+        }
+        if pressed(Key::ArrowUp) {
+            target = Some(cur.map_or(0, |c| c.saturating_sub(step_ud)));
+        }
+        if grid && pressed(Key::ArrowRight) {
+            target = Some(cur.map_or(0, |c| (c + step_lr).min(n - 1)));
+        }
+        if grid && pressed(Key::ArrowLeft) {
+            target = Some(cur.map_or(0, |c| c.saturating_sub(step_lr)));
+        }
+        if pressed(Key::Home) {
+            target = Some(0);
+        }
+        if pressed(Key::End) {
+            target = Some(n - 1);
+        }
+        if pressed(Key::PageDown) {
+            let step = if lay.column_major { page } else { page * cols };
+            target = Some(cur.map_or(0, |c| (c + step).min(n - 1)));
+        }
+        if pressed(Key::PageUp) {
+            let step = if lay.column_major { page } else { page * cols };
+            target = Some(cur.map_or(0, |c| c.saturating_sub(step)));
+        }
+        if let Some(to) = target {
+            self.kb_focus_visible = true;
+            t.move_focus_to(to, mods.shift, mods.command);
+            t.rename = None;
+        }
+        if mods.command && pressed(Key::Space) {
+            if let Some(f) = t.focus {
+                t.toggle(f);
+            }
+        }
+        // Type-ahead.
+        let chord = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { modifiers, .. } if modifiers.alt || modifiers.command)
+            })
+        });
+        if !mods.command && !mods.alt && !chord {
+            let typed: Vec<char> = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Text(s) => Some(s.chars().collect::<Vec<_>>()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect()
+            });
+            for ch in typed {
+                if !ch.is_control() && !(ch == ' ' && t.typeahead.is_empty()) {
+                    t.type_ahead(ch);
+                    self.kb_focus_visible = true;
+                }
+            }
+        }
+    }
+}
+
+fn apply_select_after_load(t: &mut Tab) {
+    if !t.select_after_load.is_empty() {
+        let want = t.select_after_load.clone();
+        t.select_paths(&want);
+        // Keep trying while the listing streams in; give up once it is complete.
+        if !t.loading {
+            t.select_after_load.clear();
+        }
+    }
+}
+
+fn search_scope(root: &Location) -> PathBuf {
+    match root {
+        Location::Folder(p) => p.clone(),
+        Location::Gallery => crate::fs::known::pictures_dir(),
+        _ => crate::fs::known::home(),
+    }
+}
+
+fn list_trash(tab: u64, req: u64) {
+    std::thread::Builder::new()
+        .name("trash-list".into())
+        .spawn(move || {
+            crate::platform::init_com_for_thread();
+            match trash::os_limited::list() {
+                Ok(mut items) => {
+                    items.sort_by_key(|i| std::cmp::Reverse(i.time_deleted));
+                    let entries = items
+                        .iter()
+                        .map(|it| {
+                            let name = it.name.to_string_lossy().into_owned();
+                            let meta = trash::os_limited::metadata(it).ok();
+                            let (is_dir, size) = match meta.map(|m| m.size) {
+                                Some(trash::TrashItemSize::Entries(_)) => (true, 0),
+                                Some(trash::TrashItemSize::Bytes(b)) => (false, b),
+                                None => (false, 0),
+                            };
+                            FileEntry {
+                                ext: if is_dir { String::new() } else { util::ext_of(&name) }.into_boxed_str(),
+                                path: it.original_path(),
+                                name: name.into_boxed_str(),
+                                is_dir,
+                                size,
+                                modified: it.time_deleted,
+                                created: it.time_deleted,
+                                attrs: 0,
+                                extra: Some(Box::new(EntryExtra {
+                                    location: it.original_parent.to_string_lossy().into_owned(),
+                                    deleted: it.time_deleted,
+                                    trash_id: Some(it.id.clone()),
+                                    trash_parent: Some(it.original_parent.clone()),
+                                })),
+                            }
+                        })
+                        .collect();
+                    crate::events::emit(AppEvent::TrashListed {
+                        tab,
+                        req,
+                        entries,
+                        items,
+                        error: None,
+                    });
+                }
+                Err(e) => crate::events::emit(AppEvent::TrashListed {
+                    tab,
+                    req,
+                    entries: Vec::new(),
+                    items: Vec::new(),
+                    error: Some(e.to_string()),
+                }),
+            }
+        })
+        .ok();
+}
