@@ -2,13 +2,21 @@ name: build
 
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
 
 jobs:
   windows:
     name: Windows (single .exe)
     runs-on: windows-latest
+    permissions:
+      contents: write # upload the exe to the GitHub release
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -17,10 +25,32 @@ jobs:
         run: cargo test --release
       - name: Build
         run: cargo build --release
+      - name: Check DLL dependencies (must not need the Visual C++ runtime)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $deps = & $dumpbin /nologo /dependents target\release\FileExplorerNext.exe
+          $deps
+          if ($deps -match 'VCRUNTIME|MSVCP|ucrtbase|api-ms-win-crt') { throw "FileExplorerNext.exe depends on the C runtime DLLs" }
+      - name: Prepare release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\FileExplorerNext.exe dist\
+          $hash = (Get-FileHash dist\FileExplorerNext.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  FileExplorerNext.exe" | Out-File -Encoding ascii dist\FileExplorerNext.exe.sha256
+          Get-ChildItem dist | Format-Table Name, Length
       - uses: actions/upload-artifact@v4
         with:
           name: FileExplorerNext-windows-x64
-          path: target/release/FileExplorerNext.exe
+          path: dist/
+      - name: Attach the exe to the GitHub release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/FileExplorerNext.exe dist/FileExplorerNext.exe.sha256 --clobber --repo "${{ github.repository }}"
 
   linux:
     name: Linux (check + tests)
@@ -32,7 +62,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install system libraries
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgtk-3-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
       - name: Tests
         run: cargo test
       - name: Clippy

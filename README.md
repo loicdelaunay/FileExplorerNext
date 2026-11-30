@@ -9,6 +9,13 @@ Un clone de l'**Explorateur de fichiers de Windows 11** écrit en **Rust**, avec
 | ![Thème clair](docs/screenshots/light-details.png) | ![Thème sombre](docs/screenshots/dark-icons.png) |
 | ![Grandes icônes](docs/screenshots/light-icons.png) | ![Accueil](docs/screenshots/dark-home.png) |
 
+## Téléchargement
+
+Dernière version : **[Releases](https://github.com/loicdelaunay/FileExplorerNext/releases)** →
+`FileExplorerNext.exe` (Windows 10/11 x64, aucune installation ni dépendance : copier l'exe où
+vous voulez et le lancer ; `FileExplorerNext.db` sera créé à côté). Un fichier `.sha256`
+accompagne chaque exe.
+
 ## Points forts
 
 | | |
@@ -76,7 +83,9 @@ cargo build --release --target x86_64-pc-windows-gnu
 Le binaire fonctionne aussi sous Linux (`cargo run --release`), avec des replis raisonnables
 pour ce qui est propre à Windows.
 
-La CI GitHub Actions (`.github/workflows/build.yml`) produit l'exe Windows en artefact à chaque push.
+La CI GitHub Actions (`.github/workflows/build.yml`) produit l'exe Windows en artefact à chaque push,
+vérifie qu'il ne dépend d'aucune DLL du runtime C (lien statique, cf. `.cargo/config.toml`) et,
+quand une release est publiée sur GitHub, y attache automatiquement `FileExplorerNext.exe`.
 
 Rendu : `wgpu` (DirectX 12 / Vulkan) par défaut ; `--no-default-features --features glow` pour OpenGL.
 
