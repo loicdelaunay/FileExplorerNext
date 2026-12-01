@@ -225,3 +225,12 @@ pub fn has_shell_transfer() -> bool {
 pub fn shell_transfer(_srcs: &[PathBuf], _dest: &Path, _is_move: bool) -> Result<(), String> {
     Err(crate::i18n::t("Only available on Windows").to_string())
 }
+
+/// No native folder picker here (the path is typed instead).
+pub fn has_folder_picker() -> bool {
+    false
+}
+
+pub fn pick_folder(_title: &str) -> Option<PathBuf> {
+    None
+}

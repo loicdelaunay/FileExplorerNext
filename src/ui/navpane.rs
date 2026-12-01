@@ -361,6 +361,9 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
             if widgets::menu_item(ui, Some(icons::ICON_STAR), t("Add to favorites"), None, true).clicked() {
                 app.cmds.push(Cmd::AddFavorite(path.clone()));
             }
+            if widgets::menu_item(ui, Some(icons::ICON_MANAGE_SEARCH), t("Index this folder"), None, true).clicked() {
+                app.cmds.push(Cmd::IndexFolders(vec![path.clone()]));
+            }
             widgets::menu_separator(ui);
             if widgets::menu_item(ui, Some(icons::ICON_INFO), t("Properties"), None, true).clicked() {
                 app.cmds.push(Cmd::Properties(vec![path.clone()]));

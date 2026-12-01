@@ -240,7 +240,7 @@ fn files(app: &mut App, ui: &mut Ui) {
                 _ => tb.find.clone().filter(|f| !f.trim().is_empty() && !tb.entries.is_empty()).map(|f| (f, true)),
             };
             if let (Some((q, deeper)), false, None) = (query, tb.loading, &tb.error) {
-                let w = 520.0f32.min(full.width() - 20.0);
+                let w = (crate::ui::searchpanel::deep_controls_width(ui, deeper) + 20.0).min(full.width() - 20.0);
                 let area = Rect::from_min_size(pos2(c.x - w / 2.0, c.y + gh + 14.0), vec2(w, 40.0));
                 let mut cu = ui.new_child(
                     egui::UiBuilder::new()

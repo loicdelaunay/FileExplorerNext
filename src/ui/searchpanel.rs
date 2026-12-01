@@ -27,16 +27,34 @@ pub fn height(app: &App) -> f32 {
 
 /// "Search deeper" button + content switch (also used by the empty states).
 /// Returns true if something was clicked.
+/// Labeled switch; returns true when toggled.
+fn switch_label(ui: &mut Ui, label: &str, value: &mut bool) -> bool {
+    let resp = widgets::switch(ui, value);
+    let r = ui.label(label).interact(Sense::click());
+    if r.clicked() {
+        *value = !*value;
+    }
+    resp.changed() || r.clicked()
+}
+
+/// Width taken by [`deep_controls`] (to right-align them).
+pub fn deep_controls_width(ui: &Ui, show_deeper: bool) -> f32 {
+    let p = widgets::pal();
+    let w = |s: &str| widgets::elided(ui, s, theme::body(14.0), p.on_surface, 400.0, 1).size().x;
+    2.0 * 52.0 + w(t("Search file contents too")) + w(t("Whole PC")) + 16.0 + if show_deeper { 200.0 } else { 0.0 }
+}
+
+/// "Search file contents too" and "Whole PC" switches, plus the "Search
+/// deeper" button (also used by the empty states).
 pub fn deep_controls(app: &mut App, ui: &mut Ui, query: &str, show_deeper: bool) {
     let mut content = app.s.search_content;
-    let resp = widgets::switch(ui, &mut content);
-    let r = ui.label(t("Search file contents too")).interact(Sense::click());
-    if r.clicked() {
-        content = !content;
-    }
-    let toggled = resp.changed() || r.clicked();
+    let mut pc = app.s.search_whole_pc;
+    let mut toggled = switch_label(ui, t("Search file contents too"), &mut content);
+    ui.add_space(12.0);
+    toggled |= switch_label(ui, t("Whole PC"), &mut pc);
     if toggled {
         app.s.search_content = content;
+        app.s.search_whole_pc = pc;
         app.mark_settings_dirty();
     }
     let deep_now = matches!(&app.tab().loc, Location::Search { mode, .. } if mode.deep);
@@ -46,18 +64,18 @@ pub fn deep_controls(app: &mut App, ui: &mut Ui, query: &str, show_deeper: bool)
             .on_hover_text(t("Searches every sub-folder and file (without the index)"))
             .clicked()
         {
-            app.cmds.push(Cmd::DeepSearch { query: query.to_string(), content });
+            app.cmds.push(Cmd::DeepSearch { query: query.to_string(), content, pc });
         }
     } else if toggled && deep_now {
-        // Already a deep search: run it again with the new setting.
-        app.cmds.push(Cmd::DeepSearch { query: query.to_string(), content });
+        // Already a deep search: run it again with the new settings.
+        app.cmds.push(Cmd::DeepSearch { query: query.to_string(), content, pc });
     }
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let p = app.pal;
     let (query, mode, root_title) = match &app.tab().loc {
-        Location::Search { query, mode, root } => (query.clone(), *mode, root.title()),
+        Location::Search { query, mode, root } => (query.clone(), *mode, if mode.pc { t("This PC").to_string() } else { root.title() }),
         _ => return,
     };
     let prog = app.tab().search_progress.clone();
@@ -75,14 +93,12 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         } else {
             format!("« {} » · {}", query, root_title)
         };
-        let g = widgets::elided(ui, &title, theme::semibold(13.5), p.on_surface, (ui.available_width() - 460.0).max(120.0), 1);
+        let g = widgets::elided(ui, &title, theme::semibold(13.5), p.on_surface, (ui.available_width() - deep_controls_width(ui, !mode.deep) - 120.0).max(120.0), 1);
         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
         ui.painter().galley(r.min, g, p.on_surface);
         // Controls aligned right: measure them first.
-        let label_w = widgets::elided(ui, t("Search file contents too"), theme::body(14.0), p.on_surface, 400.0, 1).size().x;
-        let deeper_w = if mode.deep { 0.0 } else { 200.0 };
         let stop_w = if mode.deep && loading { 110.0 } else { 0.0 };
-        let ctrl_w = 52.0 + label_w + deeper_w + stop_w;
+        let ctrl_w = deep_controls_width(ui, !mode.deep) + stop_w;
         ui.add_space((ui.available_width() - ctrl_w).max(8.0));
         deep_controls(app, ui, &query, !mode.deep);
         if mode.deep && loading {

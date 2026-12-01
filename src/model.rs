@@ -315,8 +315,9 @@ impl Location {
                 }
                 util::file_name_of(p)
             }
-            Location::Search { root, query, .. } => {
-                format!("{} - {} {}", query, t("Search Results in"), root.title())
+            Location::Search { root, query, mode } => {
+                let place = if mode.pc { t("This PC").to_string() } else { root.title() };
+                format!("{} - {} {}", query, t("Search Results in"), place)
             }
             Location::Archive { archive, inner } => match inner.rsplit('/').next().filter(|s| !s.is_empty()) {
                 Some(last) => last.to_string(),

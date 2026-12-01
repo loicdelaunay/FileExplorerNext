@@ -152,8 +152,10 @@ pub enum Cmd {
     RemoveFavorite(usize),
     ClearRecent,
     /// Search every sub-folder of the current location (and file contents).
-    DeepSearch { query: String, content: bool },
+    DeepSearch { query: String, content: bool, pc: bool },
     StopSearch,
+    /// Add folders to the indexed locations.
+    IndexFolders(Vec<PathBuf>),
     /// Check GitHub for a new version and show the update dialog.
     CheckUpdates,
     /// Show the update dialog for the release found.
@@ -214,7 +216,7 @@ impl App {
         crate::ui::fonts::install(ctx);
         crate::thumbs::init();
         crate::fs::drives::refresh_async();
-        crate::index::set_max_entries(s.index_max_entries as usize);
+        crate::index::set_max_bytes((s.index_max_mb as usize).saturating_mul(1 << 20));
         crate::index::configure(s.index_roots.clone());
 
         let pins = match db::get_pins() {
@@ -341,8 +343,8 @@ impl App {
         if s.lang != old.lang {
             crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
         }
-        if s.index_max_entries != old.index_max_entries {
-            crate::index::set_max_entries(s.index_max_entries as usize);
+        if s.index_max_mb != old.index_max_mb {
+            crate::index::set_max_bytes((s.index_max_mb as usize).saturating_mul(1 << 20));
             if s.index_roots == old.index_roots {
                 crate::index::rebuild();
             }
@@ -897,6 +899,12 @@ impl App {
                         t.error = error;
                         t.select_paths(&selected);
                     }
+                }
+                AppEvent::SearchBatch { tab, req, entries } if tab == crate::ui::palette::PALETTE_TAB => {
+                    crate::ui::palette::on_pc_results(self, req, entries);
+                }
+                AppEvent::SearchProgress { tab, req, progress } if tab == crate::ui::palette::PALETTE_TAB => {
+                    crate::ui::palette::on_pc_progress(self, req, progress);
                 }
                 AppEvent::SearchBatch { tab, req, entries } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
@@ -1458,29 +1466,50 @@ impl App {
                 self.s.compact = !self.s.compact;
                 self.mark_settings_dirty();
             }
-            Cmd::DeepSearch { query, content } => {
-                // "Search deeper": every sub-folder, optionally file contents.
+            Cmd::DeepSearch { query, content, pc } => {
+                // "Search deeper": every sub-folder (or every drive), optionally file contents.
                 let cur = self.tab().loc.clone();
+                // The root is kept for a whole-PC search, so it can be turned off again.
                 let root = cur.search_root().clone();
                 let query = query.trim().to_string();
-                if query.is_empty() || matches!(root, Location::RecycleBin | Location::Home | Location::ThisPc) {
+                if query.is_empty() || (!pc && matches!(root, Location::RecycleBin | Location::Home | Location::ThisPc)) {
                     return;
                 }
-                if self.s.search_content != content {
+                if self.s.search_content != content || self.s.search_whole_pc != pc {
                     self.s.search_content = content;
+                    self.s.search_whole_pc = pc;
                     self.mark_settings_dirty();
                 }
                 self.tab_mut().find = None;
                 let new = Location::Search {
                     root: Box::new(root),
                     query,
-                    mode: search::Deep { deep: true, content },
+                    mode: search::Deep { deep: true, content, pc },
                 };
                 if cur.is_search() {
                     self.load(ti, new);
                 } else {
                     self.navigate(ti, new, true);
                 }
+            }
+            Cmd::IndexFolders(dirs) => {
+                let old = self.s.clone();
+                let mut errors = Vec::new();
+                for d in dirs {
+                    if let Some(e) = crate::ui::options::add_index_root(self, d) {
+                        errors.push(e);
+                    }
+                }
+                if self.s != old {
+                    self.settings_changed(&old);
+                    self.toast(t("Folder added to the index"));
+                } else if let Some(e) = errors.into_iter().next() {
+                    self.toast(&e);
+                }
+            }
+            Cmd::StopSearch => {
+                let t = self.tab_mut();
+                t.cancel.store(true, Ordering::Relaxed);
             }
             Cmd::CheckUpdates => {
                 self.s.update_last_check = util::now_unix();
@@ -1489,10 +1518,6 @@ impl App {
                 self.dialog = Some(Dialog::Update);
             }
             Cmd::ShowUpdate => self.dialog = Some(Dialog::Update),
-            Cmd::StopSearch => {
-                let t = self.tab_mut();
-                t.cancel.store(true, Ordering::Relaxed);
-            }
             Cmd::Search(q) => {
                 let q = q.trim().to_string();
                 let cur = self.tab().loc.clone();

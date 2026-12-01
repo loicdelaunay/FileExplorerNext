@@ -12,7 +12,7 @@
 
 use crate::events::{emit, AppEvent};
 use crate::model::{EntryExtra, FileEntry, FileKind};
-use crate::search::{Matcher, MAX_RESULTS};
+use crate::search::Matcher;
 use memchr::memmem;
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -104,6 +104,7 @@ struct Shared<'a> {
     pending: Mutex<(Vec<FileEntry>, Instant)>,
     /// Per thread: what it is doing right now.
     slots: Mutex<HashMap<std::thread::ThreadId, String>>,
+    max_results: usize,
 }
 
 impl Shared<'_> {
@@ -126,7 +127,7 @@ impl Shared<'_> {
             ..Default::default()
         }));
         let n = self.c.matches.fetch_add(1, Ordering::Relaxed) + 1;
-        if n as usize >= MAX_RESULTS {
+        if n as usize >= self.max_results {
             self.stop.store(true, Ordering::Relaxed);
         }
         let mut p = self.pending.lock();
@@ -189,21 +190,49 @@ fn is_office(ext: &str) -> bool {
     matches!(ext, "docx" | "xlsx" | "pptx" | "docm" | "xlsm" | "odt" | "ods" | "odp")
 }
 
-/// Runs a deep search and streams results / progress to the tab.
-#[allow(clippy::too_many_arguments)]
-pub fn run(
-    tab: u64,
-    req: u64,
-    scope: PathBuf,
-    matcher: &Matcher,
-    needle: Option<Needle>,
-    show_hidden: bool,
-    system_dirs: bool,
-    cancel: &Arc<AtomicBool>,
-) -> Progress {
+/// What to search and where.
+pub struct Job {
+    /// Receiver of the events (a tab, or the quick search palette).
+    pub tab: u64,
+    pub req: u64,
+    /// Folders walked (e.g. every drive for "whole PC").
+    pub roots: Vec<PathBuf>,
+    /// Folders not to walk into (already covered by the index).
+    pub skip: Vec<PathBuf>,
+    pub show_hidden: bool,
+    pub system_dirs: bool,
+    /// Background search (palette): fewer threads, low priority.
+    pub light: bool,
+    pub max_results: usize,
+}
+
+/// Every local drive (fixed, removable, RAM disks), nested mounts removed.
+pub fn whole_pc_roots() -> Vec<PathBuf> {
+    use crate::model::DriveKind;
+    let mut roots: Vec<PathBuf> = crate::fs::drives::cached()
+        .into_iter()
+        .filter(|d| matches!(d.kind, DriveKind::Fixed | DriveKind::Removable | DriveKind::Ram) && d.total > 0)
+        .map(|d| d.path)
+        .collect();
+    if roots.is_empty() {
+        roots = crate::fs::drives::cached().into_iter().map(|d| d.path).collect();
+    }
+    roots.sort_by_key(|p| p.as_os_str().len());
+    let mut out: Vec<PathBuf> = Vec::new();
+    for r in roots {
+        if !out.iter().any(|o| crate::util::path_starts_with(&r, o)) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Runs a deep search and streams results / progress to the receiver.
+pub fn run(job: Job, matcher: &Matcher, needle: Option<Needle>, cancel: &Arc<AtomicBool>) -> Progress {
+    let Job { tab, req, roots, skip, show_hidden, system_dirs, light, max_results } = job;
     let started = Instant::now();
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let walkers = (cores * 2).clamp(4, 32);
+    let walkers = if light { cores.clamp(2, 8) } else { (cores * 2).clamp(4, 32) };
     let readers = if needle.is_some() { cores.clamp(2, 16) } else { 0 };
     let content = needle.is_some();
     let sh = Shared {
@@ -214,8 +243,9 @@ pub fn run(
         cancel,
         pending: Mutex::new((Vec::new(), Instant::now())),
         slots: Mutex::new(HashMap::new()),
+        max_results,
     };
-    sh.c.dirs_found.store(1, Ordering::Relaxed);
+    sh.c.dirs_found.store(roots.len() as u64, Ordering::Relaxed);
     let walking = AtomicBool::new(true);
     let done = AtomicBool::new(false);
     let (tx, rx) = crossbeam_channel::bounded::<FileEntry>(8192);
@@ -266,7 +296,8 @@ pub fn run(
             }
         });
         // Walkers (this call returns when the whole tree has been listed).
-        crate::fs::walk::walk(scope, (), walkers, &sh.stop, |dir, _, entries| {
+        let roots: Vec<(PathBuf, ())> = roots.into_iter().map(|r| (r, ())).collect();
+        crate::fs::walk::walk_roots(roots, walkers, &sh.stop, light, |dir, _, entries| {
             if sh.stopped() {
                 sh.stop.store(true, Ordering::Relaxed);
                 return Vec::new();
@@ -278,7 +309,10 @@ pub fn run(
                 if e.is_hidden() && !show_hidden {
                     continue;
                 }
-                if crate::fs::walk::descend(&e) && (system_dirs || !crate::search::is_system_dir(&e.path)) {
+                if crate::fs::walk::descend(&e)
+                    && (system_dirs || !crate::search::is_system_dir(&e.path))
+                    && !skip.iter().any(|k| crate::util::paths_equal(k, &e.path))
+                {
                     sub.push((e.path.clone(), ()));
                 }
                 if !e.is_dir {
@@ -426,7 +460,17 @@ mod tests {
     fn run_in(dir: &Path, query: &str, content: bool) -> Progress {
         let cancel = Arc::new(AtomicBool::new(false));
         let needle = if content { Needle::from_query(query) } else { None };
-        run(0, 0, dir.to_path_buf(), &Matcher::parse(query), needle, true, true, &cancel)
+        let job = Job {
+            tab: 0,
+            req: 0,
+            roots: vec![dir.to_path_buf()],
+            skip: Vec::new(),
+            show_hidden: true,
+            system_dirs: true,
+            light: false,
+            max_results: crate::search::MAX_RESULTS,
+        };
+        run(job, &Matcher::parse(query), needle, &cancel)
     }
 
     #[test]

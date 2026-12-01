@@ -10,7 +10,7 @@ use crate::settings::{Accent, CopyEngine, OptCat, StartPage, ThemePref, ACCENTS}
 use crate::ui::icons::{self, Icon};
 use crate::ui::{theme, widgets};
 use crate::util;
-use egui::{pos2, vec2, Color32, Sense, Stroke, Ui};
+use egui::{Id, pos2, vec2, Color32, Sense, Stroke, Ui};
 
 /// Tab names whose usual translation would be a verb ("Afficher", "Copier").
 fn fr_or(en: &'static str, fr: &'static str) -> &'static str {
@@ -330,20 +330,8 @@ fn search(app: &mut App, ui: &mut Ui) {
         );
     }
     ui.add_space(4.0);
-    segmented(
-        ui,
-        t("Maximum index size"),
-        &mut app.s.index_max_entries,
-        &[
-            (250_000, "250 k"),
-            (1_000_000, "1 M"),
-            (2_000_000, "2 M"),
-            (5_000_000, "5 M"),
-            (0, t("Unlimited")),
-        ],
-    );
-    note(ui, t("Number of files and folders. About 70 MB of memory and 40 MB of database per million entries."));
-    ui.add_space(4.0);
+    index_limit(app, ui);
+    ui.add_space(6.0);
     ui.label(t("Indexed locations"));
     let mut remove = None;
     for (i, r) in app.s.index_roots.iter().enumerate() {
@@ -363,18 +351,147 @@ fn search(app: &mut App, ui: &mut Ui) {
     if let Some(i) = remove {
         app.s.index_roots.remove(i);
     }
+    if app.s.index_roots.is_empty() {
+        note(ui, t("No indexed location: searches walk the disk."));
+    }
+    ui.add_space(4.0);
+    add_index_folder(app, ui);
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
         if let Some(cur) = app.tab().loc.path().map(|x| x.to_path_buf()) {
-            if widgets::outlined_button(ui, t("Add current folder")).clicked()
-                && !app.s.index_roots.iter().any(|r| util::paths_equal(r, &cur))
-            {
-                app.s.index_roots.push(cur);
+            if widgets::outlined_button(ui, t("Add current folder")).clicked() {
+                let msg = add_index_root(app, cur);
+                ui.ctx().data_mut(|d| d.insert_temp(Id::unique("index-add-msg"), msg));
             }
         }
         if widgets::outlined_button(ui, t("Rebuild index")).clicked() {
             crate::index::rebuild();
         }
     });
+}
+
+/// Adds a folder to the indexed locations; returns an error message if refused.
+pub fn add_index_root(app: &mut App, path: std::path::PathBuf) -> Option<String> {
+    if !path.is_dir() {
+        return Some(format!("{} : {}", t("This folder doesn't exist"), path.display()));
+    }
+    if let Some(r) = app.s.index_roots.iter().find(|r| util::path_starts_with(&path, r)) {
+        return Some(format!("{} ({})", t("Already indexed"), r.display()));
+    }
+    // A parent folder replaces the folders it contains.
+    app.s.index_roots.retain(|r| !util::path_starts_with(r, &path));
+    app.s.index_roots.push(path);
+    None
+}
+
+/// Typed path / Browse... / drives.
+fn add_index_folder(app: &mut App, ui: &mut Ui) {
+    let p = app.pal;
+    let text_id = Id::unique("index-add-text");
+    let msg_id = Id::unique("index-add-msg");
+    let mut text: String = ui.ctx().data(|d| d.get_temp(text_id)).unwrap_or_default();
+    let mut msg: Option<String> = ui.ctx().data(|d| d.get_temp(msg_id)).unwrap_or_default();
+    let mut add: Option<std::path::PathBuf> = None;
+    ui.horizontal(|ui| {
+        let browse = crate::platform::has_folder_picker();
+        let w = ui.available_width() - if browse { 230.0 } else { 110.0 };
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .desired_width(w)
+                .hint_text(if cfg!(windows) { "D:\\Projets" } else { "~/Projets" }),
+        );
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if widgets::filled_button_enabled(ui, t("Add"), !text.trim().is_empty()).clicked() || (enter && !text.trim().is_empty()) {
+            add = Some(util::expand_user_path(text.trim()));
+        }
+        if browse && widgets::outlined_button(ui, t("Browse...")).clicked() {
+            if let Some(dir) = crate::platform::pick_folder(t("Folder to index")) {
+                add = Some(dir);
+            }
+        }
+    });
+    // Whole drives.
+    let drives: Vec<std::path::PathBuf> = crate::deepsearch::whole_pc_roots()
+        .into_iter()
+        .filter(|d| !app.s.index_roots.iter().any(|r| util::paths_equal(r, d)))
+        .collect();
+    if !drives.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(t("Whole drive:")).font(theme::body(12.0)).color(p.on_surface_variant));
+            for d in drives {
+                let label = format!("+ {}", d.display());
+                if widgets::pill_button(ui, Some(icons::ICON_HARD_DRIVE), &label, false, true, widgets::Variant::Text).clicked() {
+                    add = Some(d);
+                }
+            }
+        });
+    }
+    if let Some(path) = add {
+        msg = add_index_root(app, path);
+        if msg.is_none() {
+            text.clear();
+        }
+    }
+    if let Some(m) = &msg {
+        ui.label(egui::RichText::new(m).font(theme::body(12.0)).color(p.error));
+    }
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(text_id, text);
+        d.insert_temp(msg_id, msg);
+    });
+}
+
+/// Maximum size of the index, typed in MB.
+fn index_limit(app: &mut App, ui: &mut Ui) {
+    let p = app.pal;
+    let mut limited = app.s.index_max_mb > 0;
+    if widgets::switch_row(ui, t("Limit the size of the index"), &mut limited) {
+        app.s.index_max_mb = if limited { 256 } else { 0 };
+    }
+    if app.s.index_max_mb == 0 {
+        return;
+    }
+    let id = Id::unique("index-max-mb");
+    let mut text: String = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| app.s.index_max_mb.to_string());
+    let mut invalid = false;
+    ui.horizontal(|ui| {
+        ui.set_min_height(34.0);
+        ui.label(t("Maximum size"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(t("MB"));
+            let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(90.0).align(egui::Align2::RIGHT_CENTER));
+            let commit = resp.lost_focus() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            match text.trim().replace([' ', '\u{a0}'], "").parse::<u64>() {
+                Ok(v) if (8..=1_048_576).contains(&v) => {
+                    if commit && v != app.s.index_max_mb {
+                        app.s.index_max_mb = v;
+                    }
+                }
+                _ => invalid = !text.trim().is_empty(),
+            }
+            if !resp.has_focus() && !invalid {
+                text = app.s.index_max_mb.to_string();
+            }
+        });
+    });
+    if invalid {
+        ui.label(egui::RichText::new(t("Enter a number of MB between 8 and 1048576.")).font(theme::body(12.0)).color(p.error));
+    }
+    let entries = app.s.index_max_mb * 1_000_000 / 70;
+    note(
+        ui,
+        &format!(
+            "{} {} {}. {}",
+            t("Approximately"),
+            util::format_count(entries),
+            t("files and folders"),
+            t("The index is rebuilt when the limit changes.")
+        ),
+    );
+    ui.ctx().data_mut(|d| d.insert_temp(id, text));
 }
 
 fn copy(app: &mut App, ui: &mut Ui) {

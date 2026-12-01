@@ -150,6 +150,10 @@ pub fn set_options(use_index: bool, system_dirs: bool) {
     SYSTEM_DIRS.store(system_dirs, Ordering::Relaxed);
 }
 
+pub fn system_dirs_enabled() -> bool {
+    SYSTEM_DIRS.load(Ordering::Relaxed)
+}
+
 pub(crate) fn is_system_dir(path: &std::path::Path) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     if cfg!(windows) {
@@ -169,6 +173,8 @@ pub struct Deep {
     pub deep: bool,
     /// Also look inside file contents (`query` text).
     pub content: bool,
+    /// Search every drive of the PC instead of the current location.
+    pub pc: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -188,8 +194,18 @@ pub fn start(
         .spawn(move || {
             if deep.deep {
                 if !matcher.is_empty() || needle.is_some() {
-                    let sys = SYSTEM_DIRS.load(Ordering::Relaxed);
-                    crate::deepsearch::run(tab, req, scope, &matcher, needle, show_hidden, sys, &cancel);
+                    let roots = if deep.pc { crate::deepsearch::whole_pc_roots() } else { vec![scope] };
+                    let job = crate::deepsearch::Job {
+                        tab,
+                        req,
+                        roots,
+                        skip: Vec::new(),
+                        show_hidden,
+                        system_dirs: SYSTEM_DIRS.load(Ordering::Relaxed),
+                        light: false,
+                        max_results: MAX_RESULTS,
+                    };
+                    crate::deepsearch::run(job, &matcher, needle, &cancel);
                 }
                 emit(AppEvent::SearchDone {
                     tab,

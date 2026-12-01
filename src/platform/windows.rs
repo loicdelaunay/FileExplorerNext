@@ -728,3 +728,28 @@ pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, is_move: bool) -> Result<()
         Ok(())
     }
 }
+
+pub fn has_folder_picker() -> bool {
+    true
+}
+
+/// Native "select folder" dialog (IFileOpenDialog with FOS_PICKFOLDERS).
+pub fn pick_folder(title: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    unsafe {
+        init_com_for_thread();
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().ok()?;
+        dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        let _ = dlg.SetTitle(&HSTRING::from(title));
+        let hwnd = MAIN_HWND.load(Ordering::Relaxed);
+        let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
+        dlg.Show(owner).ok()?; // cancelled → Err
+        let item = dlg.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
+        path
+    }
+}

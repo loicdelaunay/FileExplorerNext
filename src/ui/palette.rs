@@ -12,7 +12,15 @@ use crate::ui::{theme, widgets};
 use crate::util;
 use egui::{pos2, vec2, Align2, Color32, Id, Key, Modifiers, Rect, Sense, TextEdit};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Receiver id of the background whole-PC search (not a tab).
+pub const PALETTE_TAB: u64 = u64::MAX;
+/// Typing pause before the whole-PC walk starts.
+const PC_DEBOUNCE: Duration = Duration::from_millis(350);
+const PC_SHOWN: usize = 60;
 
 #[derive(Clone)]
 pub enum Action {
@@ -60,7 +68,6 @@ pub struct Item {
     pub action: Action,
 }
 
-#[derive(Default)]
 pub struct PaletteState {
     pub query: String,
     pub sel: usize,
@@ -70,25 +77,206 @@ pub struct PaletteState {
     pub built_for: Option<String>,
     pub focus: bool,
     pub scroll_to_sel: bool,
+    /// Background walk of every drive (after the index results).
+    pub pc: Vec<(u8, usize, Item)>,
+    pub pc_keys: std::collections::HashSet<String>,
+    pub pc_req: u64,
+    pub pc_query: Option<String>,
+    pub pc_cancel: Option<Arc<AtomicBool>>,
+    pub pc_progress: Option<crate::deepsearch::Progress>,
+    pub edited: Instant,
+}
+
+impl Default for PaletteState {
+    fn default() -> Self {
+        PaletteState {
+            query: String::new(),
+            sel: 0,
+            local: Vec::new(),
+            index: Vec::new(),
+            req: 0,
+            built_for: None,
+            focus: false,
+            scroll_to_sel: false,
+            pc: Vec::new(),
+            pc_keys: Default::default(),
+            pc_req: 0,
+            pc_query: None,
+            pc_cancel: None,
+            pc_progress: None,
+            edited: Instant::now(),
+        }
+    }
+}
+
+impl Drop for PaletteState {
+    fn drop(&mut self) {
+        self.stop_pc();
+    }
 }
 
 static REQ: AtomicU64 = AtomicU64::new(1);
 
 impl PaletteState {
     pub fn items(&self) -> impl Iterator<Item = &Item> {
-        self.local.iter().chain(self.index.iter())
+        self.local.iter().chain(self.index.iter()).chain(self.pc.iter().map(|(_, _, i)| i))
     }
     pub fn len(&self) -> usize {
-        self.local.len() + self.index.len()
+        self.local.len() + self.index.len() + self.pc.len()
+    }
+    /// Cancels the background whole-PC search and forgets its results.
+    fn stop_pc(&mut self) {
+        if let Some(c) = self.pc_cancel.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.pc.clear();
+        self.pc_keys.clear();
+        self.pc_progress = None;
+        self.pc_query = None;
+        self.pc_req = 0;
+    }
+}
+
+/// Starts the whole-PC walk once the user paused typing (the index answered
+/// instantly; this finds what the index doesn't cover).
+fn maybe_start_pc(app: &mut App, ctx: &egui::Context) {
+    let show_hidden = app.s.show_hidden;
+    let Some(ps) = app.palette.as_mut() else { return };
+    let q = ps.query.trim().to_string();
+    if q.chars().count() < 2 || q.starts_with('>') || ps.pc_query.as_deref() == Some(q.as_str()) {
+        return;
+    }
+    let wait = PC_DEBOUNCE.saturating_sub(ps.edited.elapsed());
+    if !wait.is_zero() {
+        ctx.request_repaint_after(wait);
+        return;
+    }
+    ps.stop_pc();
+    let matcher = crate::search::Matcher::parse(&q);
+    if matcher.is_empty() {
+        return;
+    }
+    let req = REQ.fetch_add(1, Ordering::Relaxed);
+    let cancel = Arc::new(AtomicBool::new(false));
+    ps.pc_req = req;
+    ps.pc_query = Some(q);
+    ps.pc_cancel = Some(cancel.clone());
+    let job = crate::deepsearch::Job {
+        tab: PALETTE_TAB,
+        req,
+        roots: crate::deepsearch::whole_pc_roots(),
+        // Already answered by the index.
+        skip: crate::index::complete_roots(),
+        show_hidden,
+        system_dirs: crate::search::system_dirs_enabled(),
+        light: true,
+        max_results: 5000,
+    };
+    std::thread::Builder::new()
+        .name("pc-search".into())
+        .spawn(move || {
+            crate::deepsearch::run(job, &matcher, None, &cancel);
+        })
+        .ok();
+}
+
+/// "Searching the whole PC… 12 340 folders · /path" (text, still running).
+fn pc_status_text(ps: &PaletteState) -> Option<(String, bool)> {
+    ps.pc_query.as_ref()?;
+    let Some(pr) = &ps.pc_progress else {
+        return Some((t("Searching the whole PC…").to_string(), true));
+    };
+    if pr.finished {
+        return Some((
+            format!(
+                "{} · {} {} · {:.1} s",
+                if pr.stopped { t("Whole PC search stopped") } else { t("Whole PC searched") },
+                util::format_count(pr.dirs_done),
+                t("folders"),
+                pr.elapsed.as_secs_f32()
+            ),
+            false,
+        ));
+    }
+    let cur = pr.current.first().cloned().unwrap_or_default();
+    Some((
+        format!(
+            "{} {} {} · {} {} · {}",
+            t("Searching the whole PC…"),
+            util::format_count(pr.dirs_done),
+            t("folders"),
+            util::format_count(pr.matches),
+            t("found"),
+            cur
+        ),
+        true,
+    ))
+}
+
+/// Ranking class like the index quick search: exact, prefix, word, substring.
+fn rank(name: &str, first: &str) -> u8 {
+    let ln = name.to_lowercase();
+    if ln == first {
+        0
+    } else if ln.starts_with(first) {
+        1
+    } else if ln
+        .match_indices(first)
+        .any(|(p, _)| p > 0 && !ln.as_bytes()[p - 1].is_ascii_alphanumeric())
+    {
+        2
+    } else {
+        3
+    }
+}
+
+/// Results of the background whole-PC search.
+pub fn on_pc_results(app: &mut App, req: u64, entries: Vec<FileEntry>) {
+    let Some(ps) = app.palette.as_ref() else { return };
+    if ps.pc_req != req {
+        return;
+    }
+    let first = ps.query.trim().to_lowercase().split_whitespace().next().unwrap_or("").to_string();
+    let known: std::collections::HashSet<String> = ps
+        .local
+        .iter()
+        .chain(ps.index.iter())
+        .filter_map(|i| match &i.action {
+            Action::Open(p) => Some(p.to_string_lossy().to_lowercase()),
+            Action::Navigate(Location::Folder(p)) => Some(p.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let new: Vec<(u8, usize, String, Item)> = entries
+        .iter()
+        .filter_map(|e| {
+            let key = e.path.to_string_lossy().to_lowercase();
+            (!known.contains(&key)).then(|| (rank(&e.name, &first), e.name.len(), key, entry_item(app, e, t("This PC"))))
+        })
+        .collect();
+    let Some(ps) = app.palette.as_mut() else { return };
+    for (class, len, key, item) in new {
+        if ps.pc_keys.insert(key) {
+            ps.pc.push((class, len, item));
+        }
+    }
+    ps.pc.sort_by_key(|(c, l, _)| (*c, *l));
+    ps.pc.truncate(PC_SHOWN);
+}
+
+pub fn on_pc_progress(app: &mut App, req: u64, progress: crate::deepsearch::Progress) {
+    if let Some(ps) = app.palette.as_mut() {
+        if ps.pc_req == req {
+            ps.pc_progress = Some(progress);
+        }
     }
 }
 
 pub fn open(app: &mut App, prefix: &str) {
-    app.palette = Some(PaletteState {
-        query: prefix.to_string(),
-        focus: true,
-        ..Default::default()
-    });
+    let mut ps = PaletteState::default();
+    ps.query = prefix.to_string();
+    ps.focus = true;
+    app.palette = Some(ps);
 }
 
 /// Subsequence fuzzy score (higher is better), `None` if not matching.
@@ -327,6 +515,8 @@ fn rebuild(app: &mut App) {
     }
 
     let ps = app.palette.as_mut().unwrap();
+    ps.stop_pc();
+    ps.edited = Instant::now();
     ps.local = local;
     ps.index.clear();
     ps.built_for = Some(query.clone());
@@ -432,6 +622,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if needs_rebuild {
         rebuild(app);
     }
+    maybe_start_pc(app, ctx);
 
     // Keyboard navigation (consumed before the text field sees it).
     let (up, down, enter, ctrl_enter, esc) = ctx.input_mut(|i| {
@@ -527,6 +718,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     let scroll_to = std::mem::take(&mut ps.scroll_to_sel);
                     let items: Vec<Item> = ps.items().cloned().collect();
                     let local_len = ps.local.len();
+                    let index_end = local_len + ps.index.len();
+                    let pc_status = pc_status_text(ps);
                     if items.is_empty() {
                         let msg = if ps.query.trim().is_empty() { "" } else { t("No results") };
                         if !msg.is_empty() {
@@ -535,7 +728,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             ui.add_space(6.0);
                         }
                     }
-                    let list_h = (items.len() as f32 * 44.0 + if items.len() > local_len && local_len > 0 { 22.0 } else { 0.0 }).min(430.0);
+                    let headers = (items.len() > local_len && local_len > 0) as usize + (items.len() > index_end) as usize;
+                    let list_h = (items.len() as f32 * 44.0 + headers as f32 * 22.0).min(430.0);
                     egui::ScrollArea::vertical()
                         .max_height(430.0)
                         .min_scrolled_height(list_h)
@@ -543,9 +737,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (k, it) in items.iter().enumerate() {
-                            if k == local_len && k > 0 {
+                            if k == local_len && k > 0 && k < index_end {
                                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
                                 ui.painter().text(pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, t("Search index"), theme::semibold(11.0), p.on_surface_variant);
+                            }
+                            if k == index_end {
+                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+                                ui.painter().text(pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, t("Everywhere on this PC"), theme::semibold(11.0), p.on_surface_variant);
                             }
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                             let selected = k == sel;
@@ -577,6 +775,23 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             }
                         }
                     });
+                    // Background whole-PC search status.
+                    if let Some((text, running)) = pc_status {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            if running {
+                                ui.add(egui::Spinner::new().size(12.0).color(p.primary));
+                                ui.ctx().request_repaint_after(Duration::from_millis(120));
+                            } else {
+                                icons::paint(ui.painter(), ui.cursor().min + vec2(6.0, 8.0), icons::ICON_CHECK, 14.0, p.primary);
+                                ui.add_space(14.0);
+                            }
+                            let g = widgets::elided(ui, &text, theme::body(11.5), p.on_surface_variant, ui.available_width() - 8.0, 1);
+                            let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                            ui.painter().galley(r.min, g, p.on_surface_variant);
+                        });
+                    }
                     // Footer.
                     ui.add_space(4.0);
                     let hint = format!(

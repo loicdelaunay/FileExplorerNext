@@ -137,10 +137,12 @@ pub struct Settings {
     pub color_compressed: bool,
     pub search_use_index: bool,
     pub search_system_dirs: bool,
-    /// Maximum number of index entries (0 = unlimited).
-    pub index_max_entries: u64,
+    /// Maximum memory of the index in MB (0 = unlimited).
+    pub index_max_mb: u64,
     /// Deep search: also search inside file contents.
     pub search_content: bool,
+    /// Deep search: every drive of the PC instead of the current folder.
+    pub search_whole_pc: bool,
     /// Folder icons show previews of the pictures they contain.
     pub folder_previews: bool,
     // --- Updates (GitHub releases) ---
@@ -211,12 +213,13 @@ impl Default for Settings {
             color_compressed: false,
             search_use_index: true,
             search_system_dirs: false,
-            index_max_entries: 0,
+            index_max_mb: 0,
             update_check: true,
             update_prereleases: true,
             update_skipped: String::new(),
             update_last_check: 0,
             search_content: false,
+            search_whole_pc: false,
             folder_previews: true,
             copy_engine: CopyEngine::Builtin,
             copy_verify: false,
@@ -317,8 +320,9 @@ impl Settings {
                 self.search_use_index = d.search_use_index;
                 self.search_system_dirs = d.search_system_dirs;
                 self.index_roots = d.index_roots;
-                self.index_max_entries = d.index_max_entries;
+                self.index_max_mb = d.index_max_mb;
                 self.search_content = d.search_content;
+                self.search_whole_pc = d.search_whole_pc;
             }
             OptCat::Copy => {
                 self.copy_engine = d.copy_engine;

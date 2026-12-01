@@ -266,22 +266,24 @@ fn global() -> &'static Global {
     })
 }
 
-static MAX_ENTRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static MAX_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Maximum number of entries across all roots (0 = unlimited). Takes effect
-/// at the next crawl (call `rebuild`).
-pub fn set_max_entries(n: usize) {
-    MAX_ENTRIES.store(n, Ordering::Relaxed);
+/// Maximum memory of the index across all roots, in bytes (0 = unlimited).
+/// Takes effect at the next crawl (call `rebuild`).
+pub fn set_max_bytes(n: usize) {
+    MAX_BYTES.store(n, Ordering::Relaxed);
+}
+
+impl RootIndex {
+    /// Memory used by this root (entries + names).
+    fn mem_bytes(&self) -> usize {
+        self.nodes.len() * std::mem::size_of::<Node>() + self.names.len() + self.lnames.len()
+    }
 }
 
 /// Approximate memory used by the index (bytes).
 pub fn memory_size() -> u64 {
-    global()
-        .roots
-        .read()
-        .iter()
-        .map(|r| (r.nodes.len() * std::mem::size_of::<Node>() + r.names.len() + r.lnames.len()) as u64)
-        .sum()
+    global().roots.read().iter().map(|r| r.mem_bytes() as u64).sum()
 }
 
 pub fn configure(roots: Vec<PathBuf>) {
@@ -324,7 +326,7 @@ fn indexer_loop(rx: crossbeam_channel::Receiver<Cmd>) {
             Err(_) => return,
         }
         let roots = global().configured.lock().clone();
-        // Entries used by the roots before this one (size limit).
+        // Memory used by the roots before this one (size limit).
         let mut used = 0usize;
         for root in roots {
             let existing = global()
@@ -332,9 +334,9 @@ fn indexer_loop(rx: crossbeam_channel::Receiver<Cmd>) {
                 .read()
                 .iter()
                 .find(|r| util::paths_equal(&r.root, &root))
-                .map(|r| (r.len(), util::now_unix() - r.scanned < REFRESH_INTERVAL.as_secs() as i64));
-            if let (Some((len, true)), false) = (existing, force) {
-                used += len;
+                .map(|r| (r.mem_bytes(), util::now_unix() - r.scanned < REFRESH_INTERVAL.as_secs() as i64));
+            if let (Some((bytes, true)), false) = (existing, force) {
+                used += bytes;
                 continue;
             }
             used += crawl(root, used);
@@ -376,8 +378,8 @@ fn update_total() {
     s.limited = limited;
 }
 
-/// Crawls `root`; `used` entries of the size limit are taken by other roots.
-/// Returns the number of entries indexed.
+/// Crawls `root`; `used` bytes of the size limit are taken by other roots.
+/// Returns the memory used by this root.
 fn crawl(root: PathBuf, used: usize) -> usize {
     if !root.is_dir() {
         return 0;
@@ -391,7 +393,7 @@ fn crawl(root: PathBuf, used: usize) -> usize {
     let builder = Mutex::new(RootIndex::new(root.clone()));
     let cancel = AtomicBool::new(false);
     // Size limit: what the roots crawled before don't already use.
-    let budget = match MAX_ENTRIES.load(Ordering::Relaxed) {
+    let budget = match MAX_BYTES.load(Ordering::Relaxed) {
         0 => usize::MAX,
         max => max.saturating_sub(used).max(1),
     };
@@ -406,7 +408,7 @@ fn crawl(root: PathBuf, used: usize) -> usize {
         let mut sub = Vec::new();
         let mut b = builder.lock();
         for e in entries {
-            if b.nodes.len() > budget {
+            if b.mem_bytes() > budget {
                 truncated.store(true, Ordering::Relaxed);
                 cancel.store(true, Ordering::Relaxed);
                 return Vec::new();
@@ -443,7 +445,7 @@ fn crawl(root: PathBuf, used: usize) -> usize {
     });
     let mut idx = builder.into_inner();
     idx.complete = !truncated.load(Ordering::Relaxed);
-    let len = idx.len();
+    let len = idx.mem_bytes();
     let data = idx.encode();
     crate::db::send(crate::db::DbCmd::PutIndex {
         root: root.to_string_lossy().into_owned(),
@@ -464,6 +466,11 @@ fn crawl(root: PathBuf, used: usize) -> usize {
     update_total();
     crate::events::request_repaint();
     len
+}
+
+/// Roots that are fully indexed (a background walk can skip them).
+pub fn complete_roots() -> Vec<PathBuf> {
+    global().roots.read().iter().filter(|r| r.complete).map(|r| r.root.clone()).collect()
 }
 
 /// Does the index cover this folder (fully crawled root containing it)?

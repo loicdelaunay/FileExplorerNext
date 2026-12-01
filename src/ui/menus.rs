@@ -292,6 +292,10 @@ pub fn item_menu(app: &mut App, ui: &mut Ui) {
     if menu_item(ui, Some(icons::ICON_STAR), t("Add to favorites"), None, true).clicked() {
         app.cmds.push(Cmd::AddFavorites(fav_paths));
     }
+    let dirs: Vec<std::path::PathBuf> = sel.iter().filter(|e| e.is_dir && !e.is_virtual()).map(|e| e.path.clone()).collect();
+    if !dirs.is_empty() && menu_item(ui, Some(icons::ICON_MANAGE_SEARCH), t("Index this folder"), None, true).clicked() {
+        app.cmds.push(Cmd::IndexFolders(dirs));
+    }
     if menu_item(ui, Some(icons::ICON_INFO), t("Properties"), Some("Alt+Enter"), true).clicked() {
         app.cmds.push(Cmd::Properties(sel.iter().map(|e| e.path.clone()).collect()));
     }

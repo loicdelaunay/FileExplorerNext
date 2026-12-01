@@ -37,8 +37,17 @@ where
     T: Send,
     F: Fn(&Path, T, Vec<FileEntry>) -> Vec<(PathBuf, T)> + Sync,
 {
+    walk_roots(vec![(root, token)], threads, cancel, background, visit)
+}
+
+/// Like [`walk_ext`] with several roots walked by the same thread pool.
+pub fn walk_roots<T, F>(roots: Vec<(PathBuf, T)>, threads: usize, cancel: &AtomicBool, background: bool, visit: F)
+where
+    T: Send,
+    F: Fn(&Path, T, Vec<FileEntry>) -> Vec<(PathBuf, T)> + Sync,
+{
     let queue = Mutex::new(Queue {
-        items: vec![(root, token)],
+        items: roots,
         active: 0,
         done: false,
     });
