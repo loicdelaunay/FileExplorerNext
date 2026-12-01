@@ -167,7 +167,7 @@ pub fn show(app: &mut App, ui: &mut Ui) -> bool {
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let can_default = app.options_tab != OptCat::Advanced;
+        let can_default = true;
         let r = widgets::pill_button(ui, Some(icons::ICON_RESTART_ALT), t("Restore defaults"), false, can_default, widgets::Variant::Outlined)
             .on_hover_text(t("Restores the default values of this tab"));
         if r.clicked() {
@@ -454,6 +454,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
 
 fn advanced(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
+    updates(app, ui);
     group(ui, t("Database"));
     let db_path = crate::db::path().map(|p| p.display().to_string()).unwrap_or_default();
     path_note(ui, &format!("{} ({})", db_path, util::format_size(crate::db::db_file_size())));
@@ -467,4 +468,50 @@ fn advanced(app: &mut App, ui: &mut Ui) {
     }
     group(ui, t("About"));
     note(ui, &format!("File Explorer Next {}", env!("CARGO_PKG_VERSION")));
+}
+
+/// Updates from the GitHub releases.
+fn updates(app: &mut App, ui: &mut Ui) {
+    use crate::updater::{self, State};
+    let p = app.pal;
+    group(ui, t("Updates"));
+    note(ui, &format!("{} {} · github.com/{}", t("Current version"), updater::current_version(), updater::REPO));
+    ui.add_space(4.0);
+    switch(ui, t("Check for updates automatically"), &mut app.s.update_check, false);
+    switch(ui, t("Include pre-releases"), &mut app.s.update_prereleases, false);
+    ui.add_space(2.0);
+    let st = updater::state();
+    ui.horizontal(|ui| {
+        let busy = matches!(st, State::Checking { .. } | State::Downloading { .. } | State::Ready { .. });
+        if widgets::pill_button(ui, Some(icons::ICON_UPDATE), t("Check for updates"), false, !busy, widgets::Variant::Outlined).clicked() {
+            app.s.update_last_check = util::now_unix();
+            app.mark_settings_dirty();
+            updater::check(true, app.s.update_prereleases, std::time::Duration::ZERO);
+        }
+        ui.add_space(6.0);
+        match &st {
+            State::Checking { .. } => {
+                ui.add(egui::Spinner::new().size(16.0));
+                ui.label(egui::RichText::new(t("Checking...")).color(p.on_surface_variant));
+            }
+            State::UpToDate => {
+                ui.label(egui::RichText::new(t("You have the latest version.")).color(p.on_surface_variant));
+            }
+            State::Error(e) => {
+                let g = widgets::elided(ui, e, theme::body(12.5), p.error, ui.available_width(), 2);
+                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                ui.painter().galley(r.min, g, p.error);
+            }
+            State::Available { release, .. } => {
+                ui.label(egui::RichText::new(format!("{} {}", t("Version available:"), release.version)).color(p.primary));
+                if widgets::filled_button(ui, t("Details...")).clicked() {
+                    app.cmds.push(Cmd::ShowUpdate);
+                }
+            }
+            State::Downloading { done, total, .. } => {
+                ui.label(egui::RichText::new(format!("{} {} / {}", t("Downloading"), util::format_size(*done), util::format_size(*total))).color(p.on_surface_variant));
+            }
+            State::Ready { .. } | State::Idle => {}
+        }
+    });
 }

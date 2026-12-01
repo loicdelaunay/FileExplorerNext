@@ -1,6 +1,6 @@
 [package]
 name = "file-explorer-next"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A fast, modern (Material Design) clone of the Windows File Explorer, written in Rust"
 license = "MIT"
@@ -41,6 +41,8 @@ sevenz-rust2 = { version = "0.27", default-features = false, features = ["util"]
 tar = "0.4"
 flate2 = "1"
 crc32fast = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

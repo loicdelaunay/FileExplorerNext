@@ -16,6 +16,24 @@ Dernière version : **[Releases](https://github.com/loicdelaunay/FileExplorerNex
 vous voulez et le lancer ; `FileExplorerNext.db` sera créé à côté). Un fichier `.sha256`
 accompagne chaque exe.
 
+### Mise à jour automatique
+
+À partir de la version 0.2.0, l'application vérifie les [Releases GitHub](https://github.com/loicdelaunay/FileExplorerNext/releases)
+au démarrage (au plus toutes les 6 heures, en arrière-plan) et propose la nouvelle version avec ses
+notes : **Installer et redémarrer**, *Plus tard*, *Ignorer cette version* ou *Voir sur GitHub*.
+L'installation télécharge le nouvel exe à côté de l'actuel, **vérifie son SHA-256** avec le fichier
+`.sha256` de la release, remplace l'exe (l'ancien est renommé en `.old` puis supprimé au lancement
+suivant, avec retour arrière en cas d'échec) et relance l'application ; les onglets sont restaurés.
+Options → Avancé → *Mises à jour* : vérification automatique, préversions incluses ou non, bouton
+*Rechercher les mises à jour* (aussi dans Ctrl+K → `>`). HTTPS via le magasin de certificats du
+système et la variable `HTTPS_PROXY` si elle est définie.
+
+**Publier une version** : augmenter `version` dans `Cargo.toml` (la version de la release doit être
+supérieure à celle des exe installés), pousser, puis créer la release `vX.Y.Z` sur GitHub (ou pousser
+le tag) : le workflow y joint `FileExplorerNext.exe` et `FileExplorerNext.exe.sha256`, les deux
+fichiers dont l'auto-update a besoin. `FEN_UPDATE_FROM=0.0.1` fait croire à l'application qu'elle est
+plus ancienne, pour essayer le processus.
+
 ## Points forts
 
 | | |
@@ -128,6 +146,7 @@ src/
 ├── search.rs          analyse des requêtes, recherche indexée ou en direct
 ├── deepsearch.rs      recherche approfondie multithread (noms + contenu), progression
 ├── folderthumbs.rs    aperçus des images dans les icônes des dossiers
+├── updater.rs         mise à jour automatique depuis les Releases GitHub (SHA-256, remplacement de l'exe)
 ├── thumbs.rs          service de miniatures (LIFO, générations, LRU GPU, cache SQLite)
 ├── imaging.rs         décodage rapide (JPEG réduit en DCT, EXIF, QOI)
 ├── preview.rs         chargement du volet de visualisation

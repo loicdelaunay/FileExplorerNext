@@ -188,6 +188,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 });
             }
+            Dialog::Update => {
+                keep = update(app, ui);
+            }
             Dialog::Shortcuts => {
                 ui.set_width(520.0);
                 title(ui, Some(icons::ICON_KEYBOARD), t("Keyboard shortcuts"));
@@ -200,6 +203,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
         });
     if resp.should_close() {
+        if matches!(dialog, Dialog::Update) {
+            if matches!(crate::updater::state(), crate::updater::State::Downloading { .. } | crate::updater::State::Ready { .. }) {
+                app.dialog = Some(dialog);
+                return; // can't be closed while installing
+            }
+            crate::updater::dismiss();
+        }
         keep = false;
     }
     if let Dialog::Properties(ps) = &dialog {
@@ -212,6 +222,128 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     } else if let Some(n) = next.take() {
         app.dialog = Some(n);
     }
+}
+
+/// Release notes are Markdown: show them as readable plain text.
+fn plain_notes(md: &str) -> String {
+    md.lines()
+        .map(|l| {
+            let l = l.trim_end();
+            let l = l.trim_start_matches('#').trim_start();
+            let l = if let Some(rest) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) { format!("•  {rest}") } else { l.to_string() };
+            l.replace("**", "").replace('`', "")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Update dialog: check status, new version with its notes, download progress.
+fn update(app: &mut App, ui: &mut Ui) -> bool {
+    use crate::updater::{self, State};
+    let p = app.pal;
+    let mut keep = true;
+    ui.set_width(520.0);
+    title(ui, Some(icons::ICON_SYSTEM_UPDATE), t("Update"));
+    match updater::state() {
+        State::Idle | State::Checking { .. } => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(18.0));
+                ui.label(egui::RichText::new(t("Checking for updates...")).color(p.on_surface_variant));
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            buttons_right(ui, |ui| {
+                if widgets::outlined_button(ui, t("Close")).clicked() {
+                    keep = false;
+                }
+            });
+        }
+        State::UpToDate => {
+            ui.label(egui::RichText::new(format!("{} ({})", t("You have the latest version."), updater::current_version())).color(p.on_surface_variant));
+            buttons_right(ui, |ui| {
+                if widgets::filled_button(ui, t("OK")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    keep = false;
+                }
+            });
+        }
+        State::Error(e) => {
+            ui.add(egui::Label::new(egui::RichText::new(e).color(p.error)).wrap());
+            buttons_right(ui, |ui| {
+                if widgets::filled_button(ui, t("Retry")).clicked() {
+                    app.cmds.push(Cmd::CheckUpdates);
+                }
+                if widgets::outlined_button(ui, t("Close")).clicked() {
+                    keep = false;
+                }
+            });
+        }
+        State::Available { release, .. } => {
+            let mut head = format!("{} {} · {} {}", t("Version"), release.version, t("current version"), updater::current_version());
+            if release.prerelease {
+                head.push_str(&format!(" · {}", t("pre-release")));
+            }
+            ui.label(egui::RichText::new(&release.name).font(theme::semibold(15.0)).color(p.on_surface));
+            ui.label(egui::RichText::new(head).color(p.on_surface_variant));
+            ui.add_space(8.0);
+            if !release.notes.trim().is_empty() {
+                Frame::new().fill(p.surface_lowest).corner_radius(10).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(egui::RichText::new(plain_notes(&release.notes)).font(theme::body(12.5)).color(p.on_surface)).wrap());
+                    });
+                });
+                ui.add_space(6.0);
+            }
+            let transfers = !crate::fs::ops::active().is_empty();
+            let installable = updater::can_install() && release.exe_url.is_some() && release.sha_url.is_some();
+            if !updater::can_install() {
+                ui.label(egui::RichText::new(t("Automatic installation is only available on Windows.")).font(theme::body(12.0)).color(p.on_surface_variant));
+            } else if !installable {
+                ui.label(egui::RichText::new(t("This release has no exe with a checksum: download it from GitHub.")).font(theme::body(12.0)).color(p.on_surface_variant));
+            } else if transfers {
+                ui.label(egui::RichText::new(t("Wait for the file transfers to finish before updating.")).font(theme::body(12.0)).color(p.on_surface_variant));
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if widgets::text_button(ui, None, t("Skip this version"), false, true).clicked() {
+                    app.s.update_skipped = release.version.clone();
+                    app.mark_settings_dirty();
+                    updater::dismiss();
+                    keep = false;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if installable {
+                        if widgets::filled_button_enabled(ui, t("Install and restart"), !transfers).clicked() {
+                            updater::install(release.clone());
+                        }
+                    } else if widgets::filled_button(ui, t("Open on GitHub")).clicked() {
+                        let _ = crate::platform::open_path(std::path::Path::new(&release.page_url));
+                    }
+                    if widgets::outlined_button(ui, t("Later")).clicked() {
+                        updater::dismiss();
+                        keep = false;
+                    }
+                    if installable && widgets::text_button(ui, None, t("Open on GitHub"), false, true).clicked() {
+                        let _ = crate::platform::open_path(std::path::Path::new(&release.page_url));
+                    }
+                });
+            });
+        }
+        State::Downloading { release, done, total } => {
+            ui.label(egui::RichText::new(format!("{} {}…", t("Downloading version"), release.version)).color(p.on_surface));
+            ui.add_space(8.0);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+            let frac = (total > 0).then(|| done as f32 / total as f32);
+            widgets::progress_bar(ui, r, frac, p.primary, p.surface_highest);
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(format!("{} / {}", util::format_size(done), util::format_size(total))).font(theme::body(12.0)).color(p.on_surface_variant));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        State::Ready { version, .. } => {
+            ui.label(egui::RichText::new(format!("{} {}…", t("Restarting with version"), version)).color(p.on_surface));
+        }
+    }
+    keep
 }
 
 fn kv(ui: &mut Ui, k: &str, v: &str) {

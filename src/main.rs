@@ -25,6 +25,7 @@ mod tab;
 mod deepsearch;
 mod folderthumbs;
 mod thumbs;
+mod updater;
 mod ui;
 mod util;
 

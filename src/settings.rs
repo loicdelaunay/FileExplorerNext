@@ -143,6 +143,12 @@ pub struct Settings {
     pub search_content: bool,
     /// Folder icons show previews of the pictures they contain.
     pub folder_previews: bool,
+    // --- Updates (GitHub releases) ---
+    pub update_check: bool,
+    pub update_prereleases: bool,
+    /// Version the user chose to skip.
+    pub update_skipped: String,
+    pub update_last_check: i64,
     // --- Copy engine (TeraCopy-like) ---
     pub copy_engine: CopyEngine,
     pub copy_verify: bool,
@@ -206,6 +212,10 @@ impl Default for Settings {
             search_use_index: true,
             search_system_dirs: false,
             index_max_entries: 0,
+            update_check: true,
+            update_prereleases: true,
+            update_skipped: String::new(),
+            update_last_check: 0,
             search_content: false,
             folder_previews: true,
             copy_engine: CopyEngine::Builtin,
@@ -325,7 +335,11 @@ impl Settings {
                 self.lang = d.lang;
                 self.ui_scale = d.ui_scale;
             }
-            OptCat::Advanced => {}
+            OptCat::Advanced => {
+                self.update_check = d.update_check;
+                self.update_prereleases = d.update_prereleases;
+                self.update_skipped = d.update_skipped;
+            }
         }
     }
 

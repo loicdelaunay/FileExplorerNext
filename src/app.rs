@@ -68,6 +68,8 @@ pub enum Dialog {
     EditFavorite(usize),
     /// Transfers interrupted by a previous exit (built-in copy engine).
     ResumeJobs(Vec<db::Job>),
+    /// New version from the GitHub releases (state lives in `updater`).
+    Update,
 }
 
 pub struct ConflictUi {
@@ -152,6 +154,10 @@ pub enum Cmd {
     /// Search every sub-folder of the current location (and file contents).
     DeepSearch { query: String, content: bool },
     StopSearch,
+    /// Check GitHub for a new version and show the update dialog.
+    CheckUpdates,
+    /// Show the update dialog for the release found.
+    ShowUpdate,
     Toast(String),
 }
 
@@ -186,6 +192,7 @@ pub struct App {
     /// Settings as they were when the Options dialog opened ("Revert").
     pub options_snapshot: Option<Settings>,
     pub options_tab: crate::settings::OptCat,
+    restarting: bool,
 }
 
 static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
@@ -245,6 +252,7 @@ impl App {
             palette: None,
             options_snapshot: None,
             options_tab: crate::settings::OptCat::General,
+            restarting: false,
         };
         app.apply_theme(ctx);
 
@@ -275,6 +283,13 @@ impl App {
         app.active = active;
         app.recent = db::get_recent(40);
         app.thumb_count = db::thumb_count();
+        crate::updater::cleanup();
+        if app.s.update_check && util::now_unix() - app.s.update_last_check >= crate::updater::AUTO_CHECK_INTERVAL {
+            // Quietly, once the first folder is displayed.
+            app.s.update_last_check = util::now_unix();
+            app.mark_settings_dirty();
+            crate::updater::check(false, app.s.update_prereleases, Duration::from_secs(8));
+        }
         if app.s.copy_resume && app.s.copy_engine == crate::settings::CopyEngine::Builtin {
             let jobs = crate::fs::ops::resumable_jobs();
             if !jobs.is_empty() {
@@ -789,7 +804,32 @@ impl App {
     // -----------------------------------------------------------------------
     // Events from workers
 
+    /// Reacts to the updater: shows a found update, restarts once installed.
+    fn poll_updater(&mut self, ctx: &egui::Context) {
+        use crate::updater::State;
+        match crate::updater::state() {
+            State::Available { release, manual: false }
+                if self.dialog.is_none() && release.version != self.s.update_skipped =>
+            {
+                self.dialog = Some(Dialog::Update);
+                ctx.request_repaint(); // a new modal needs a second frame to lay out
+            }
+            State::Ready { exe, .. } if !self.restarting => {
+                self.restarting = true;
+                self.save_settings();
+                crate::fs::ops::release_jobs_on_exit();
+                db::flush();
+                match crate::updater::restart(&exe) {
+                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => self.dialog = Some(Dialog::Error { title: t("Update").to_string(), message: e }),
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn process_events(&mut self, ctx: &egui::Context) {
+        self.poll_updater(ctx);
         let events = crate::events::drain(2000);
         for ev in events {
             match ev {
@@ -1442,6 +1482,13 @@ impl App {
                     self.navigate(ti, new, true);
                 }
             }
+            Cmd::CheckUpdates => {
+                self.s.update_last_check = util::now_unix();
+                self.mark_settings_dirty();
+                crate::updater::check(true, self.s.update_prereleases, Duration::ZERO);
+                self.dialog = Some(Dialog::Update);
+            }
+            Cmd::ShowUpdate => self.dialog = Some(Dialog::Update),
             Cmd::StopSearch => {
                 let t = self.tab_mut();
                 t.cancel.store(true, Ordering::Relaxed);

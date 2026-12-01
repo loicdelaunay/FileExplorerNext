@@ -47,6 +47,7 @@ pub enum PCmd {
     RebuildIndex,
     FindInFolder,
     AddFavorite,
+    CheckUpdates,
 }
 
 #[derive(Clone)]
@@ -145,6 +146,7 @@ fn commands() -> Vec<(PCmd, Icon, &'static str, &'static str)> {
         (PCmd::ThemeDark, icons::ICON_DARK_MODE, t("Dark theme"), ""),
         (PCmd::ThemeSystem, icons::ICON_BRIGHTNESS_AUTO, t("System theme"), ""),
         (PCmd::Options, icons::ICON_TUNE, t("Options"), ""),
+        (PCmd::CheckUpdates, icons::ICON_UPDATE, t("Check for updates"), ""),
         (PCmd::Shortcuts, icons::ICON_KEYBOARD, t("Keyboard shortcuts"), ""),
         (PCmd::EmptyTrash, icons::ICON_DELETE_FOREVER, t("Empty Recycle Bin"), ""),
         (PCmd::RebuildIndex, icons::ICON_MANAGE_SEARCH, t("Rebuild index"), ""),
@@ -404,6 +406,7 @@ fn run(app: &mut App, item: &Item, alt: bool) {
             }
             PCmd::View(m) => app.cmds.push(Cmd::SetView(m)),
             PCmd::Options => app.cmds.push(Cmd::Options),
+            PCmd::CheckUpdates => app.cmds.push(Cmd::CheckUpdates),
             PCmd::Shortcuts => app.dialog = Some(Dialog::Shortcuts),
             PCmd::EmptyTrash => app.cmds.push(Cmd::EmptyTrash),
             PCmd::RebuildIndex => crate::index::rebuild(),
