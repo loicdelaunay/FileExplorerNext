@@ -288,6 +288,23 @@ pub fn item_menu(app: &mut App, ui: &mut Ui) {
         }
         menu_separator(ui);
     }
+    // Compress to... (not for items inside an archive).
+    if !sel.iter().any(|e| e.is_virtual()) {
+        let paths: Vec<std::path::PathBuf> = sel.iter().map(|e| e.path.clone()).collect();
+        ui.menu_button(format!("      {}", t("Compress to")), |ui| {
+            widgets::menu_frame(ui, 250.0);
+            if menu_item(ui, Some(icons::ICON_FOLDER_ZIP), t("ZIP file"), None, true).clicked() {
+                app.cmds.push(Cmd::Compress { paths: paths.clone(), quick: Some(crate::compress::Format::ZipDeflate) });
+            }
+            if menu_item(ui, Some(icons::ICON_FOLDER_ZIP), t("7z file"), None, true).clicked() {
+                app.cmds.push(Cmd::Compress { paths: paths.clone(), quick: Some(crate::compress::Format::SevenZ) });
+            }
+            menu_separator(ui);
+            if menu_item(ui, Some(icons::ICON_TUNE), t("Advanced options..."), None, true).clicked() {
+                app.cmds.push(Cmd::Compress { paths: paths.clone(), quick: None });
+            }
+        });
+    }
     let fav_paths: Vec<std::path::PathBuf> = sel.iter().map(|e| e.path.clone()).collect();
     if menu_item(ui, Some(icons::ICON_STAR), t("Add to favorites"), None, true).clicked() {
         app.cmds.push(Cmd::AddFavorites(fav_paths));

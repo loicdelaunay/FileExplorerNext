@@ -29,6 +29,7 @@ pub enum OpKind {
     Recycle,
     Restore,
     Purge,
+    Compress,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +171,8 @@ pub enum Op {
     Resume { job: i64, srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool },
     /// Copy again the files that failed (src, dst).
     Retry(Vec<(PathBuf, PathBuf)>),
+    /// Create an archive (right-click > Compress).
+    Compress(crate::compress::Job),
 }
 
 fn new_state(kind: OpKind, title: String, count: usize, job: Option<i64>) -> OpHandle {
@@ -222,6 +225,7 @@ pub fn start(op: Op) {
             srcs.len(),
         ),
         Op::Retry(pairs) => (OpKind::Copy, format!("{} ({})", t("Retrying failed files"), pairs.len()), pairs.len()),
+        Op::Compress(job) => (OpKind::Compress, format!("{} {} → {}", t("Compressing"), describe(&job.srcs), util::file_name_of(&job.dest)), job.srcs.len()),
     };
     let opts = options();
     // Built-in transfers are persisted so they can be resumed after a restart.
@@ -343,6 +347,29 @@ fn run(op: Op, st: &OpHandle) -> OpResult {
         Op::Move { srcs, dest } => transfer(srcs, dest, true, false, st),
         Op::Resume { srcs, dest, is_move, .. } => transfer(srcs, dest, is_move, true, st),
         Op::Retry(pairs) => retry(pairs, st),
+        Op::Compress(job) => {
+            let refresh = vec![job.dest.parent().map(Path::to_path_buf).unwrap_or_default()];
+            let total = crate::compress::total_size(&job.srcs);
+            let cancel = {
+                let mut s = st.lock();
+                s.total_bytes = total;
+                s.scanning = false;
+                s.cancel.clone()
+            };
+            let on_bytes = |n: u64| st.lock().done_bytes += n;
+            let on_file = |name: &str| {
+                let mut s = st.lock();
+                if s.current != name {
+                    s.current = name.to_string();
+                }
+            };
+            let prog = crate::compress::Progress { cancel: &cancel, on_bytes: &on_bytes, on_file: &on_file };
+            match crate::compress::run(&job, &prog) {
+                Ok(()) => Ok((refresh, vec![job.dest])),
+                Err(_) if cancel.load(Ordering::Relaxed) => Ok((refresh, Vec::new())), // cancelled: no error box
+                Err(e) => Err((e, refresh)),
+            }
+        }
         Op::Extract { archive, dest } => {
             let cancel = st.lock().cancel.clone();
             {

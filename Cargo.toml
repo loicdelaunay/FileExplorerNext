@@ -36,8 +36,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 notify = "8"
 trash = "5"
 arboard = { version = "3.7", default-features = false }
-zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate64", "bzip2", "lzma", "xz"] }
-sevenz-rust2 = { version = "0.27", default-features = false, features = ["util"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz", "zstd", "aes-crypto"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["util", "compress", "aes256"] }
 tar = "0.4"
 flate2 = "1"
 crc32fast = "1"

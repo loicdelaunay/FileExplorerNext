@@ -145,6 +145,14 @@ pub struct Settings {
     pub search_whole_pc: bool,
     /// Folder icons show previews of the pictures they contain.
     pub folder_previews: bool,
+    // --- Compression (right-click > Compress) ---
+    pub compress_format: crate::compress::Format,
+    /// 0 = store ... 5 = ultra.
+    pub compress_level: u8,
+    /// 0 = every core.
+    pub compress_threads: usize,
+    pub compress_solid: bool,
+    pub compress_encrypt_names: bool,
     // --- Updates (GitHub releases) ---
     pub update_check: bool,
     pub update_prereleases: bool,
@@ -214,6 +222,11 @@ impl Default for Settings {
             search_use_index: true,
             search_system_dirs: false,
             index_max_mb: 0,
+            compress_format: crate::compress::Format::ZipDeflate,
+            compress_level: 3,
+            compress_threads: 0,
+            compress_solid: true,
+            compress_encrypt_names: true,
             update_check: true,
             update_prereleases: true,
             update_skipped: String::new(),

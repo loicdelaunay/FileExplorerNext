@@ -66,6 +66,8 @@ pub enum Dialog {
     Options,
     Shortcuts,
     EditFavorite(usize),
+    /// Create an archive (state in `App::compress_ui`).
+    Compress,
     /// Transfers interrupted by a previous exit (built-in copy engine).
     ResumeJobs(Vec<db::Job>),
     /// New version from the GitHub releases (state lives in `updater`).
@@ -144,6 +146,8 @@ pub enum Cmd {
     ExpandTree(PathBuf),
     RemoveRecent(String),
     ExtractAll(PathBuf),
+    /// Compress items: `quick` uses the saved settings without the dialog.
+    Compress { paths: Vec<PathBuf>, quick: Option<crate::compress::Format> },
     ImportExplorerPins,
     Find,
     ToggleFavBar,
@@ -195,6 +199,7 @@ pub struct App {
     pub options_snapshot: Option<Settings>,
     pub options_tab: crate::settings::OptCat,
     restarting: bool,
+    pub compress_ui: Option<crate::ui::compressdlg::CompressUi>,
 }
 
 static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
@@ -255,6 +260,7 @@ impl App {
             options_snapshot: None,
             options_tab: crate::settings::OptCat::General,
             restarting: false,
+            compress_ui: None,
         };
         app.apply_theme(ctx);
 
@@ -1650,6 +1656,25 @@ impl App {
                     .name("import-pins".into())
                     .spawn(|| crate::events::emit(AppEvent::ExplorerPins(crate::platform::explorer_pinned_items())))
                     .ok();
+            }
+            Cmd::Compress { paths, quick } => {
+                let paths: Vec<PathBuf> = paths.into_iter().filter(|p| crate::archive::split_virtual(p).is_none()).collect();
+                if paths.is_empty() {
+                    return;
+                }
+                match quick {
+                    Some(format) => {
+                        let mut ui = crate::ui::compressdlg::CompressUi::new(self, paths);
+                        ui.format = format;
+                        let mut job = ui.job();
+                        job.dest = crate::compress::default_dest(&job.srcs, &ui.dir, format);
+                        ops::start(Op::Compress(job));
+                    }
+                    None => {
+                        self.compress_ui = Some(crate::ui::compressdlg::CompressUi::new(self, paths));
+                        self.dialog = Some(Dialog::Compress);
+                    }
+                }
             }
             Cmd::ExtractAll(archive) => {
                 let dest = crate::archive::default_extract_dir(&archive);

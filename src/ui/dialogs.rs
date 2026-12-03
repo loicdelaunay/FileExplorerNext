@@ -191,6 +191,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             Dialog::Update => {
                 keep = update(app, ui);
             }
+            Dialog::Compress => {
+                let mut close = false;
+                if let Some(job) = crate::ui::compressdlg::show(app, ui, &mut close) {
+                    crate::fs::ops::start(crate::fs::ops::Op::Compress(job));
+                    close = true;
+                }
+                if close {
+                    keep = false;
+                    app.compress_ui = None;
+                }
+            }
             Dialog::Shortcuts => {
                 ui.set_width(520.0);
                 title(ui, Some(icons::ICON_KEYBOARD), t("Keyboard shortcuts"));
@@ -687,6 +698,7 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                         OpKind::Delete | OpKind::Purge => (icons::ICON_DELETE, p.primary),
                         OpKind::Recycle => (icons::ICON_DELETE, p.primary),
                         OpKind::Restore => (icons::ICON_RESTORE_FROM_TRASH, p.primary),
+                        OpKind::Compress => (icons::ICON_FOLDER_ZIP, p.primary),
                     }
                 };
                 ui.label(egui::RichText::new(icon.codepoint).font(icons::font(icon, 20.0)).color(col));

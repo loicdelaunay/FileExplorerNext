@@ -22,6 +22,7 @@ mod preview;
 mod search;
 mod settings;
 mod tab;
+mod compress;
 mod deepsearch;
 mod folderthumbs;
 mod thumbs;

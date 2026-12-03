@@ -129,7 +129,10 @@ impl Geo {
             return v;
         }
         match *self {
-            Geo::Rows { top, row_h, .. } => {
+            Geo::Rows { top, row_h, width, .. } => {
+                if r.min.x > width {
+                    return v; // only free space to the right of the columns
+                }
                 let a = ((r.min.y - top) / row_h).floor().max(0.0) as usize;
                 let b = ((r.max.y - top) / row_h).floor();
                 if b < 0.0 {
@@ -690,14 +693,18 @@ fn details(app: &mut App, ui: &mut Ui) {
     }
     sa.show_viewport(ui, |ui, vp| {
         let content_w = total_w.max(vp.width());
-        let content_h = (header_h + n as f32 * row_h + 32.0).max(vp.height());
+        // Like Explorer, free space stays below the rows and to the right of
+        // the columns: clicking there is "the folder background" (right-click
+        // > New folder, marquee, deselect).
+        let content_h = (header_h + n as f32 * row_h + row_h * 2.0).max(vp.height());
+        let rows_w = (total_w - 24.0 + 8.0).min(content_w);
         let (rect, bg) = ui.allocate_exact_size(vec2(content_w, content_h), Sense::click_and_drag());
         let origin = rect.min;
         let geo = Geo::Rows {
             origin,
             top: header_h,
             row_h,
-            width: content_w,
+            width: rows_w,
         };
         app.tabs[ti].layout = LayoutInfo {
             cols: 1,
@@ -949,7 +956,8 @@ fn list(app: &mut App, ui: &mut Ui) {
                     None => icons::paint_entry_icon(ui.painter(), icon_r, e, &p, alpha),
                 }
                 if app.tabs[ti].rename.as_ref().is_some_and(|rn| rn.idx == idx) {
-                    rename_rect = Some(Rect::from_min_max(pos2(x + 24.0, r.min.y + 2.0), pos2(r.max.x - 2.0, r.max.y - 2.0)));
+                    // Text edit margin is 4 px: the edited text lands exactly on the label (x + 26).
+                    rename_rect = Some(Rect::from_min_max(pos2(x + 22.0, r.min.y + 2.0), pos2(r.max.x - 2.0, r.max.y - 2.0)));
                 } else {
                     let fg = name_fg(&o, e, sel, &p);
                     let g = widgets::elided(ui, e.display_name(o.show_ext), theme::body(13.0), fg.gamma_multiply(alpha), r.max.x - x - 34.0, 1);
@@ -1103,7 +1111,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
                         let tx = ir.max.x + 10.0;
                         let tw = r.max.x - tx - 8.0;
                         if renaming {
-                            rename_rect = Some(Rect::from_min_max(pos2(tx - 2.0, r.min.y + 4.0), pos2(r.max.x - 4.0, r.min.y + 4.0 + 24.0)));
+                            rename_rect = Some(Rect::from_min_max(pos2(tx - 4.0, r.min.y + 4.0), pos2(r.max.x - 4.0, r.min.y + 4.0 + 24.0)));
                         }
                         match mode {
                             ViewMode::SmallIcons => {

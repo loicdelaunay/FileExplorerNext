@@ -1,5 +1,6 @@
 //! User interface (egui) with a Material 3 look and the Windows 11 Explorer layout.
 
+pub mod compressdlg;
 pub mod content;
 pub mod dialogs;
 pub mod favbar;
