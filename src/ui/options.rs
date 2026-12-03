@@ -242,6 +242,56 @@ fn general(app: &mut App, ui: &mut Ui) {
     if !cfg!(windows) {
         r.on_disabled_hover_text(t("Only available on Windows"));
     }
+    default_file_manager(app, ui);
+}
+
+/// Replace Windows Explorer (folders, drives, Win+E) or give them back.
+fn default_file_manager(app: &mut App, ui: &mut Ui) {
+    let p = app.pal;
+    let can = crate::platform::can_be_default_file_manager();
+    group(ui, t("Default file manager"));
+    // Reading the registry is cheap, but not every frame: cache for a second.
+    let id = Id::unique("dfm-state");
+    let now = ui.input(|i| i.time);
+    let state: Option<(f64, bool)> = ui.ctx().data(|d| d.get_temp(id));
+    let is_default = match state {
+        Some((at, v)) if now - at < 1.0 => v,
+        _ => {
+            let v = crate::platform::default_file_manager_exe().is_some();
+            ui.ctx().data_mut(|d| d.insert_temp(id, (now, v)));
+            v
+        }
+    };
+    let (icon, status) = if is_default {
+        (icons::ICON_CHECK_CIRCLE, t("File Explorer Next opens folders, drives and Win+E."))
+    } else {
+        (icons::ICON_INFO, t("Windows Explorer opens folders, drives and Win+E."))
+    };
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(icon.codepoint).font(icons::font(icon, 18.0)).color(if is_default { p.primary } else { p.on_surface_variant }));
+        ui.label(egui::RichText::new(status).color(p.on_surface));
+    });
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        let r = widgets::pill_button(ui, Some(icons::ICON_FOLDER_OPEN), t("Use File Explorer Next by default"), false, can && !is_default, widgets::Variant::Filled);
+        if r.clicked() {
+            app.cmds.push(Cmd::SetDefaultFileManager(true));
+            ui.ctx().data_mut(|d| d.remove::<(f64, bool)>(id));
+        }
+        let r2 = widgets::pill_button(ui, Some(icons::ICON_UNDO), t("Restore Windows Explorer"), false, can && is_default, widgets::Variant::Outlined);
+        if r2.clicked() {
+            app.cmds.push(Cmd::SetDefaultFileManager(false));
+            ui.ctx().data_mut(|d| d.remove::<(f64, bool)>(id));
+        }
+        if !can {
+            r.on_disabled_hover_text(t("Only available on Windows"));
+        }
+    });
+    note(
+        ui,
+        t("For your Windows account only, no administrator rights needed. Keep the exe where it is (updates keep its place); if you delete it, restore Windows Explorer first."),
+    );
 }
 
 fn view(app: &mut App, ui: &mut Ui) {

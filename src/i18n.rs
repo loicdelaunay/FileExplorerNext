@@ -532,4 +532,13 @@ const FR: &[(&str, &str)] = &[
     ("System (Windows settings)", "Système (réglages de Windows)"),
     ("Text rendering", "Rendu du texte (anticrénelage)"),
     ("Unhinted", "Sans hinting"),
+    // Default file manager
+    ("Default file manager", "Explorateur par défaut"),
+    ("File Explorer Next opens folders, drives and Win+E.", "File Explorer Next ouvre les dossiers, les lecteurs et Win+E."),
+    ("Windows Explorer opens folders, drives and Win+E.", "L'Explorateur Windows ouvre les dossiers, les lecteurs et Win+E."),
+    ("Use File Explorer Next by default", "Utiliser File Explorer Next par défaut"),
+    ("Restore Windows Explorer", "Rétablir l'Explorateur Windows"),
+    ("For your Windows account only, no administrator rights needed. Keep the exe where it is (updates keep its place); if you delete it, restore Windows Explorer first.", "Pour votre compte Windows uniquement, sans droits administrateur. Gardez l'exe à son emplacement (les mises à jour le conservent) ; avant de le supprimer, rétablissez l'Explorateur Windows."),
+    ("Folders now open in File Explorer Next", "Les dossiers s'ouvrent maintenant dans File Explorer Next"),
+    ("Windows Explorer restored", "Explorateur Windows rétabli"),
 ];

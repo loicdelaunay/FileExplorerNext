@@ -1,6 +1,10 @@
-**File Explorer Next 0.3.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.4.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
 
 Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.4.0
+
+- **Remplacer l'Explorateur Windows** (Options → Général → *Explorateur par défaut*) : les dossiers, les lecteurs et Win+E s'ouvrent dans File Explorer Next. Pour votre compte uniquement, sans droits administrateur ; le bouton *Rétablir l'Explorateur Windows* annule tout. Si l'exe est déplacé, l'enregistrement suit au lancement suivant.
 
 ## Nouveautés de la 0.3.0
 

@@ -266,3 +266,20 @@ pub fn start_native_drag(_paths: &[PathBuf]) -> bool {
 pub fn font_smoothing() -> Option<(bool, bool, u32)> {
     None
 }
+
+/// Replacing the system file manager is only supported on Windows.
+pub fn can_be_default_file_manager() -> bool {
+    false
+}
+
+pub fn default_file_manager_exe() -> Option<PathBuf> {
+    None
+}
+
+pub fn set_default_file_manager(_exe: &Path) -> Result<(), String> {
+    Err(crate::i18n::t("Only available on Windows").to_string())
+}
+
+pub fn restore_windows_explorer() -> Result<(), String> {
+    Err(crate::i18n::t("Only available on Windows").to_string())
+}

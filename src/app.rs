@@ -160,6 +160,8 @@ pub enum Cmd {
     /// Search every sub-folder of the current location (and file contents).
     DeepSearch { query: String, content: bool, pc: bool },
     StopSearch,
+    /// Make this app the default file manager (true) or restore Explorer.
+    SetDefaultFileManager(bool),
     /// Add folders to the indexed locations.
     IndexFolders(Vec<PathBuf>),
     /// Check GitHub for a new version and show the update dialog.
@@ -298,6 +300,12 @@ impl App {
         app.recent = db::get_recent(40);
         app.thumb_count = db::thumb_count();
         crate::updater::cleanup();
+        // Default file manager: follow the exe if it moved.
+        if let (Some(reg), Ok(exe)) = (crate::platform::default_file_manager_exe(), std::env::current_exe()) {
+            if !util::paths_equal(&reg, &exe) {
+                let _ = crate::platform::set_default_file_manager(&exe);
+            }
+        }
         if app.s.update_check && util::now_unix() - app.s.update_last_check >= crate::updater::AUTO_CHECK_INTERVAL {
             // Quietly, once the first folder is displayed.
             app.s.update_last_check = util::now_unix();
@@ -1531,6 +1539,20 @@ impl App {
                     self.toast(t("Folder added to the index"));
                 } else if let Some(e) = errors.into_iter().next() {
                     self.toast(&e);
+                }
+            }
+            Cmd::SetDefaultFileManager(on) => {
+                let res = if on {
+                    std::env::current_exe()
+                        .map_err(|e| e.to_string())
+                        .and_then(|exe| crate::platform::set_default_file_manager(&exe))
+                } else {
+                    crate::platform::restore_windows_explorer()
+                };
+                match res {
+                    Ok(()) if on => self.toast(t("Folders now open in File Explorer Next")),
+                    Ok(()) => self.toast(t("Windows Explorer restored")),
+                    Err(e) => self.error(t("Default file manager"), e),
                 }
             }
             Cmd::StopSearch => {

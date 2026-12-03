@@ -869,3 +869,116 @@ pub fn font_smoothing() -> Option<(bool, bool, u32)> {
         Some((enabled != 0, kind == 2, contrast))
     }
 }
+
+// ---------------------------------------------------------------------------
+// Default file manager (per user, HKCU: no administrator rights needed)
+
+const DFM_VERB: &str = "FileExplorerNext";
+/// "This PC" (Win+E opens it).
+const THIS_PC_CLSID: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+
+fn reg_set_sz(subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let sub = HSTRING::from(subkey);
+    let name_h = name.map(HSTRING::from);
+    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    unsafe {
+        let r = RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            &sub,
+            name_p,
+            REG_SZ.0,
+            Some(data.as_ptr() as *const core::ffi::c_void),
+            (data.len() * 2) as u32,
+        );
+        if r.is_ok() { Ok(()) } else { Err(format!("{subkey}: {}", windows::core::Error::from(r.to_hresult()).message())) }
+    }
+}
+
+fn reg_get_sz(subkey: &str, name: Option<&str>) -> Option<String> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let sub = HSTRING::from(subkey);
+    let name_h = name.map(HSTRING::from);
+    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    unsafe {
+        let mut buf = vec![0u16; 2048];
+        let mut size = (buf.len() * 2) as u32;
+        let r = RegGetValueW(HKEY_CURRENT_USER, &sub, name_p, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), Some(&mut size));
+        if !r.is_ok() {
+            return None;
+        }
+        let n = (size as usize / 2).saturating_sub(1);
+        Some(String::from_utf16_lossy(&buf[..n.min(buf.len())]))
+    }
+}
+
+fn notify_assoc_changed() {
+    use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
+pub fn can_be_default_file_manager() -> bool {
+    true
+}
+
+/// Exe registered to open folders, if this app is the default file manager.
+pub fn default_file_manager_exe() -> Option<PathBuf> {
+    let verb = reg_get_sz(r"Software\Classes\Directory\shell", None)?;
+    if verb != DFM_VERB {
+        return None;
+    }
+    let cmd = reg_get_sz(&format!(r"Software\Classes\Directory\shell\{DFM_VERB}\command"), None)?;
+    let exe = cmd.trim().strip_prefix('"')?.split('"').next()?.to_string();
+    Some(PathBuf::from(exe))
+}
+
+/// Folders, drives and Win+E ("This PC") open with `exe` instead of Explorer.
+pub fn set_default_file_manager(exe: &Path) -> Result<(), String> {
+    let exe = exe.to_string_lossy();
+    let open = format!("\"{exe}\" \"%1\"");
+    for class in ["Directory", "Drive"] {
+        let base = format!(r"Software\Classes\{class}\shell");
+        reg_set_sz(&format!(r"{base}\{DFM_VERB}"), None, "Open in File Explorer Next")?;
+        reg_set_sz(&format!(r"{base}\{DFM_VERB}"), Some("Icon"), &format!("\"{exe}\",0"))?;
+        reg_set_sz(&format!(r"{base}\{DFM_VERB}\command"), None, &open)?;
+        // Default verb of the class: double-click / "open" uses ours.
+        reg_set_sz(&base, None, DFM_VERB)?;
+    }
+    // Win+E and "This PC": open the app (no argument = start page).
+    let cmd = format!(r"{THIS_PC_CLSID}\shell\opennewwindow\command");
+    reg_set_sz(&cmd, None, &format!("\"{exe}\""))?;
+    reg_set_sz(&cmd, Some("DelegateExecute"), "")?;
+    notify_assoc_changed();
+    Ok(())
+}
+
+/// Gives folders, drives and Win+E back to Windows Explorer.
+pub fn restore_windows_explorer() -> Result<(), String> {
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegDeleteTreeW, HKEY_CURRENT_USER};
+    let mut errors = Vec::new();
+    unsafe {
+        for class in ["Directory", "Drive"] {
+            let base = format!(r"Software\Classes\{class}\shell");
+            // Only remove the default verb if it is ours.
+            if reg_get_sz(&base, None).as_deref() == Some(DFM_VERB) {
+                let r = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(base.as_str()), PCWSTR::null());
+                if !r.is_ok() && r != ERROR_FILE_NOT_FOUND {
+                    errors.push(format!("{base}: {}", windows::core::Error::from(r.to_hresult()).message()));
+                }
+            }
+            let r = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(format!(r"{base}\{DFM_VERB}")));
+            if !r.is_ok() && r != ERROR_FILE_NOT_FOUND {
+                errors.push(format!("{base}\\{DFM_VERB}: {}", windows::core::Error::from(r.to_hresult()).message()));
+            }
+        }
+        // The HKCU override of "This PC" (only exists because we created it).
+        let r = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(format!(r"{THIS_PC_CLSID}\shell\opennewwindow")));
+        if !r.is_ok() && r != ERROR_FILE_NOT_FOUND {
+            errors.push(format!("This PC: {}", windows::core::Error::from(r.to_hresult()).message()));
+        }
+    }
+    notify_assoc_changed();
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+}
