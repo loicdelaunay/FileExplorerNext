@@ -1,4 +1,24 @@
-Première version de **File Explorer Next** : un clone de l'Explorateur de fichiers de Windows 11 en Rust, avec une interface Material Design 3.
+**File Explorer Next 0.3.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+
+Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.3.0
+
+- **Copier en ZIP** : pendant une longue copie (plus de 1000 éléments, plus de 2 minutes) vers une clé ou un disque USB, une carte SD ou un chemin réseau, un bouton arrête la copie et écrit tout dans un seul ZIP sur la destination, beaucoup plus rapide pour des milliers de petits fichiers.
+- **Copie annulée** : proposition de supprimer de la destination les éléments déjà copiés, ou de les conserver.
+- **Glisser-déposer vers les autres applications** : les fichiers glissés hors de la fenêtre se déposent dans Chrome (Google Drive…), la messagerie, l'Explorateur, comme depuis l'Explorateur Windows.
+- **Rendu du texte** (Options → Apparence) : *Système* par défaut (suit le réglage ClearType de Windows et son contraste), ClearType, Lissé, Net (pixel perfect), Sans hinting, avec aperçu.
+- **Onglets** cliquables jusqu'au bord haut de l'écran quand la fenêtre est agrandie.
+
+## Depuis la 0.1.0
+
+- Compression depuis le clic droit (*Compresser vers* : ZIP, 7z, options avancées) : ZIP Deflate / Zstandard, 7z LZMA2, niveaux, multithread, mot de passe AES-256.
+- Recherche approfondie (tous les sous-dossiers, contenu des fichiers, tout le PC) avec progression ; Ctrl+K continue la recherche sur tout le PC en arrière-plan.
+- Emplacements indexés et taille maximale de l'index en Mo.
+- Aperçu des images dans les icônes des dossiers.
+- Options en onglets (Général, Affichage, Navigation, Recherche, Copie, Apparence, Avancé) avec les options des dossiers de l'Explorateur Windows, *Valeurs par défaut* et *Rétablir*.
+- Moteur de copie à la TeraCopy : pause, reprise après redémarrage, vérification CRC32, nouvel essai des fichiers en échec.
+- Mise à jour automatique depuis les releases GitHub (SHA-256 vérifié).
 
 ## Installation
 
@@ -9,17 +29,3 @@ Première version de **File Explorer Next** : un clone de l'Explorateur de fichi
 L'exe n'est pas signé : au premier lancement, Windows SmartScreen peut afficher « Windows a protégé votre ordinateur » → *Informations complémentaires* → *Exécuter quand même*.
 
 Vérification de l'intégrité : `FileExplorerNext.exe.sha256` (`Get-FileHash FileExplorerNext.exe -Algorithm SHA256`).
-
-## Contenu
-
-- Onglets, barre d'adresse en fil d'Ariane, recherche instantanée (index en mémoire persisté dans SQLite), volet de navigation, Accueil, Galerie, Ce PC, Corbeille
-- 8 modes d'affichage virtualisés (testé avec 200 000 fichiers dans un dossier), miniatures multithread mises en cache
-- Copier / couper / coller compatibles avec l'Explorateur Windows, glisser-déposer, Ctrl+Z, gestion des conflits
-- Boîte Propriétés native, « Ouvrir avec », « Afficher plus d'options » (vrai menu contextuel Windows)
-- Thème clair / sombre, couleur d'accent, français / anglais
-
-Détails et raccourcis : voir le [README](https://github.com/loicdelaunay/FileExplorerNext#readme).
-
-## Statut
-
-Version préliminaire : l'application a été testée sous Linux et l'exe est compilé et testé par la CI Windows, mais les fonctions propres à Windows (Propriétés, menu contextuel natif, presse-papiers de fichiers, miniatures système, coins arrondis de la fenêtre) n'ont pas encore été essayées sur une vraie machine Windows. Les retours sont les bienvenus via les *Issues*.
