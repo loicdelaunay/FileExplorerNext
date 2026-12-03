@@ -4,7 +4,8 @@ Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application
 
 ## Nouveautés de la 0.4.0
 
-- **Remplacer l'Explorateur Windows** (Options → Général → *Explorateur par défaut*) : les dossiers, les lecteurs et Win+E s'ouvrent dans File Explorer Next. Pour votre compte uniquement, sans droits administrateur ; le bouton *Rétablir l'Explorateur Windows* annule tout. Si l'exe est déplacé, l'enregistrement suit au lancement suivant.
+- **Remplacer l'Explorateur Windows** (Options → Général → *Explorateur par défaut*) : les dossiers, les lecteurs, Win+E et « Afficher dans le dossier » de Chrome et des autres applications s'ouvrent dans File Explorer Next (avec le fichier sélectionné quand il est transmis). La petite flèche à droite du bouton permet de choisir : *pour mon compte* (sans droits administrateur) ou *pour tous les utilisateurs* (administrateur, invite Windows). *Rétablir l'Explorateur Windows* remet exactement les valeurs d'origine. Les dossiers spéciaux (Panneau de configuration…) restent ouverts par l'Explorateur.
+- **Icônes système nettes** : chaque icône est demandée à la taille exacte de l'affichage (16 px en Détails à 100 %…) et dessinée pixel pour pixel, comme dans l'Explorateur.
 
 ## Nouveautés de la 0.3.0
 

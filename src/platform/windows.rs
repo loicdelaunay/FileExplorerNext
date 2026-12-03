@@ -874,46 +874,142 @@ pub fn font_smoothing() -> Option<(bool, bool, u32)> {
 }
 
 // ---------------------------------------------------------------------------
-// Default file manager (per user, HKCU: no administrator rights needed)
+// Default file manager
+//
+// Per user (HKCU, no administrator rights) or for every user (HKLM, run
+// elevated through UAC). Folders, drives, "This PC" (Win+E) and the generic
+// Folder "open" verb (used by "Show in folder" in Chrome and other apps) go
+// to this app. Every value we change is backed up first (under
+// <root>\Software\FileExplorerNext\DefaultBackup) and restored exactly.
+
+use windows::Win32::System::Registry::HKEY;
 
 const DFM_VERB: &str = "FileExplorerNext";
 /// "This PC" (Win+E opens it).
 const THIS_PC_CLSID: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+const BACKUP_KEY: &str = r"Software\FileExplorerNext\DefaultBackup";
+/// Backup marker: the value did not exist before.
+const ABSENT: &str = "\u{1}absent";
 
-fn reg_set_sz(subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
-    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultScope {
+    /// Current user only (HKCU).
+    User,
+    /// Every user of the PC (HKLM, needs administrator rights).
+    Machine,
+}
+
+fn root_of(scope: DefaultScope) -> HKEY {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    match scope {
+        DefaultScope::User => HKEY_CURRENT_USER,
+        DefaultScope::Machine => HKEY_LOCAL_MACHINE,
+    }
+}
+
+fn win_err(code: windows::Win32::Foundation::WIN32_ERROR) -> String {
+    windows::core::Error::from(code.to_hresult()).message().to_string()
+}
+
+fn reg_set_sz(root: HKEY, subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
+    use windows::Win32::System::Registry::{RegSetKeyValueW, REG_SZ};
     let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
     let sub = HSTRING::from(subkey);
     let name_h = name.map(HSTRING::from);
     let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
     unsafe {
-        let r = RegSetKeyValueW(
-            HKEY_CURRENT_USER,
-            &sub,
-            name_p,
-            REG_SZ.0,
-            Some(data.as_ptr() as *const core::ffi::c_void),
-            (data.len() * 2) as u32,
-        );
-        if r.is_ok() { Ok(()) } else { Err(format!("{subkey}: {}", windows::core::Error::from(r.to_hresult()).message())) }
+        let r = RegSetKeyValueW(root, &sub, name_p, REG_SZ.0, Some(data.as_ptr() as *const core::ffi::c_void), (data.len() * 2) as u32);
+        if r.is_ok() { Ok(()) } else { Err(format!("{subkey}: {}", win_err(r))) }
     }
 }
 
-fn reg_get_sz(subkey: &str, name: Option<&str>) -> Option<String> {
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+fn reg_get_sz(root: HKEY, subkey: &str, name: Option<&str>) -> Option<String> {
+    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
     let sub = HSTRING::from(subkey);
     let name_h = name.map(HSTRING::from);
     let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
     unsafe {
         let mut buf = vec![0u16; 2048];
         let mut size = (buf.len() * 2) as u32;
-        let r = RegGetValueW(HKEY_CURRENT_USER, &sub, name_p, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), Some(&mut size));
+        let r = RegGetValueW(root, &sub, name_p, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), Some(&mut size));
         if !r.is_ok() {
             return None;
         }
         let n = (size as usize / 2).saturating_sub(1);
         Some(String::from_utf16_lossy(&buf[..n.min(buf.len())]))
     }
+}
+
+fn reg_delete_value(root: HKEY, subkey: &str, name: Option<&str>) -> Result<(), String> {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    use windows::Win32::System::Registry::RegDeleteKeyValueW;
+    let name_h = name.map(HSTRING::from);
+    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    unsafe {
+        let r = RegDeleteKeyValueW(root, &HSTRING::from(subkey), name_p);
+        if r.is_ok() || r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND { Ok(()) } else { Err(format!("{subkey}: {}", win_err(r))) }
+    }
+}
+
+fn reg_delete_tree(root: HKEY, subkey: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    use windows::Win32::System::Registry::RegDeleteTreeW;
+    unsafe {
+        let r = RegDeleteTreeW(root, &HSTRING::from(subkey));
+        if r.is_ok() || r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND { Ok(()) } else { Err(format!("{subkey}: {}", win_err(r))) }
+    }
+}
+
+/// Reads a string value with its type (REG_SZ or REG_EXPAND_SZ, unexpanded).
+fn reg_get_typed(root: HKEY, subkey: &str, name: Option<&str>) -> Option<(u32, String)> {
+    use windows::Win32::System::Registry::{RegGetValueW, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
+    let sub = HSTRING::from(subkey);
+    let name_h = name.map(HSTRING::from);
+    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    unsafe {
+        let mut buf = vec![0u16; 2048];
+        let mut size = (buf.len() * 2) as u32;
+        let mut ty = REG_VALUE_TYPE(0);
+        let r = RegGetValueW(
+            root,
+            &sub,
+            name_p,
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            Some(&mut size),
+        );
+        if !r.is_ok() {
+            return None;
+        }
+        let n = (size as usize / 2).saturating_sub(1);
+        Some((ty.0, String::from_utf16_lossy(&buf[..n.min(buf.len())])))
+    }
+}
+
+fn reg_set_typed(root: HKEY, subkey: &str, name: Option<&str>, ty: u32, value: &str) -> Result<(), String> {
+    use windows::Win32::System::Registry::RegSetKeyValueW;
+    let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let name_h = name.map(HSTRING::from);
+    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    unsafe {
+        let r = RegSetKeyValueW(root, &HSTRING::from(subkey), name_p, ty, Some(data.as_ptr() as *const core::ffi::c_void), (data.len() * 2) as u32);
+        if r.is_ok() { Ok(()) } else { Err(format!("{subkey}: {}", win_err(r))) }
+    }
+}
+
+/// Sets a value after saving its previous content and type (once) for the
+/// restore. Backup format: "<type>\u{2}<value>" or ABSENT.
+fn set_with_backup(root: HKEY, subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
+    let id = format!("{subkey}|{}", name.unwrap_or(""));
+    if reg_get_sz(root, BACKUP_KEY, Some(&id)).is_none() {
+        let prev = match reg_get_typed(root, subkey, name) {
+            Some((ty, v)) => format!("{ty}\u{2}{v}"),
+            None => ABSENT.to_string(),
+        };
+        reg_set_sz(root, BACKUP_KEY, Some(&id), &prev)?;
+    }
+    reg_set_sz(root, subkey, name, value)
 }
 
 fn notify_assoc_changed() {
@@ -925,63 +1021,180 @@ pub fn can_be_default_file_manager() -> bool {
     true
 }
 
-/// Exe registered to open folders, if this app is the default file manager.
-pub fn default_file_manager_exe() -> Option<PathBuf> {
-    let verb = reg_get_sz(r"Software\Classes\Directory\shell", None)?;
-    if verb != DFM_VERB {
+fn registered_exe(root: HKEY) -> Option<PathBuf> {
+    if reg_get_sz(root, r"Software\Classes\Directory\shell", None).as_deref() != Some(DFM_VERB) {
         return None;
     }
-    let cmd = reg_get_sz(&format!(r"Software\Classes\Directory\shell\{DFM_VERB}\command"), None)?;
+    let cmd = reg_get_sz(root, &format!(r"Software\Classes\Directory\shell\{DFM_VERB}\command"), None)?;
     let exe = cmd.trim().strip_prefix('"')?.split('"').next()?.to_string();
     Some(PathBuf::from(exe))
 }
 
-/// Folders, drives and Win+E ("This PC") open with `exe` instead of Explorer.
-pub fn set_default_file_manager(exe: &Path) -> Result<(), String> {
+/// Where this app is registered as the default file manager (user first).
+pub fn default_file_manager() -> Option<(PathBuf, DefaultScope)> {
+    registered_exe(root_of(DefaultScope::User))
+        .map(|e| (e, DefaultScope::User))
+        .or_else(|| registered_exe(root_of(DefaultScope::Machine)).map(|e| (e, DefaultScope::Machine)))
+}
+
+pub fn default_file_manager_exe() -> Option<PathBuf> {
+    default_file_manager().map(|(e, _)| e)
+}
+
+/// Registers `exe` as the file manager in `scope` (Machine needs elevation:
+/// see [`set_default_file_manager_elevated`]).
+pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<(), String> {
+    let root = root_of(scope);
     let exe = exe.to_string_lossy();
     let open = format!("\"{exe}\" \"%1\"");
     for class in ["Directory", "Drive"] {
         let base = format!(r"Software\Classes\{class}\shell");
-        reg_set_sz(&format!(r"{base}\{DFM_VERB}"), None, "Open in File Explorer Next")?;
-        reg_set_sz(&format!(r"{base}\{DFM_VERB}"), Some("Icon"), &format!("\"{exe}\",0"))?;
-        reg_set_sz(&format!(r"{base}\{DFM_VERB}\command"), None, &open)?;
+        reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), None, "Open in File Explorer Next")?;
+        reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), Some("Icon"), &format!("\"{exe}\",0"))?;
+        reg_set_sz(root, &format!(r"{base}\{DFM_VERB}\command"), None, &open)?;
         // Default verb of the class: double-click / "open" uses ours.
-        reg_set_sz(&base, None, DFM_VERB)?;
+        set_with_backup(root, &base, None, DFM_VERB)?;
     }
+    // Generic folders: "Show in folder" (Chrome, Edge, Teams...). Virtual
+    // folders (Control Panel...) are handed back to Explorer by the app.
+    let folder = r"Software\Classes\Folder\shell\open\command";
+    set_with_backup(root, folder, None, &open)?;
+    set_with_backup(root, folder, Some("DelegateExecute"), "")?;
     // Win+E and "This PC": open the app (no argument = start page).
     let cmd = format!(r"{THIS_PC_CLSID}\shell\opennewwindow\command");
-    reg_set_sz(&cmd, None, &format!("\"{exe}\""))?;
-    reg_set_sz(&cmd, Some("DelegateExecute"), "")?;
+    set_with_backup(root, &cmd, None, &format!("\"{exe}\""))?;
+    set_with_backup(root, &cmd, Some("DelegateExecute"), "")?;
     notify_assoc_changed();
     Ok(())
 }
 
-/// Gives folders, drives and Win+E back to Windows Explorer.
-pub fn restore_windows_explorer() -> Result<(), String> {
-    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-    use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegDeleteTreeW, HKEY_CURRENT_USER};
+/// Puts back every value changed in `scope` and removes our verbs.
+pub fn restore_windows_explorer_in(scope: DefaultScope) -> Result<(), String> {
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, KEY_READ, HKEY as Hk};
+    let root = root_of(scope);
     let mut errors = Vec::new();
+    // Restore the backed-up values.
+    let mut entries: Vec<(String, String)> = Vec::new();
     unsafe {
-        for class in ["Directory", "Drive"] {
-            let base = format!(r"Software\Classes\{class}\shell");
-            // Only remove the default verb if it is ours.
-            if reg_get_sz(&base, None).as_deref() == Some(DFM_VERB) {
-                let r = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(base.as_str()), PCWSTR::null());
-                if !r.is_ok() && r != ERROR_FILE_NOT_FOUND {
-                    errors.push(format!("{base}: {}", windows::core::Error::from(r.to_hresult()).message()));
+        let mut key = Hk::default();
+        if RegOpenKeyExW(root, &HSTRING::from(BACKUP_KEY), None, KEY_READ, &mut key).is_ok() {
+            let mut i = 0u32;
+            loop {
+                let mut name = vec![0u16; 1024];
+                let mut name_len = name.len() as u32;
+                let r = RegEnumValueW(key, i, Some(windows::core::PWSTR(name.as_mut_ptr())), &mut name_len, None, None, None, None);
+                if !r.is_ok() {
+                    break;
                 }
+                let n = String::from_utf16_lossy(&name[..name_len as usize]);
+                if let Some(v) = reg_get_sz(root, BACKUP_KEY, Some(&n)) {
+                    entries.push((n, v));
+                }
+                i += 1;
             }
-            let r = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(format!(r"{base}\{DFM_VERB}")));
-            if !r.is_ok() && r != ERROR_FILE_NOT_FOUND {
-                errors.push(format!("{base}\\{DFM_VERB}: {}", windows::core::Error::from(r.to_hresult()).message()));
-            }
-        }
-        // The HKCU override of "This PC" (only exists because we created it).
-        let r = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(format!(r"{THIS_PC_CLSID}\shell\opennewwindow")));
-        if !r.is_ok() && r != ERROR_FILE_NOT_FOUND {
-            errors.push(format!("This PC: {}", windows::core::Error::from(r.to_hresult()).message()));
+            let _ = RegCloseKey(key);
         }
     }
+    for (id, prev) in entries {
+        let (subkey, name) = id.rsplit_once('|').unwrap_or((&id, ""));
+        let name = (!name.is_empty()).then_some(name);
+        let r = if prev == ABSENT {
+            reg_delete_value(root, subkey, name)
+        } else if let Some((ty, v)) = prev.split_once('\u{2}').and_then(|(t, v)| t.parse::<u32>().ok().map(|t| (t, v))) {
+            reg_set_typed(root, subkey, name, ty, v)
+        } else {
+            reg_set_sz(root, subkey, name, &prev)
+        };
+        if let Err(e) = r {
+            errors.push(e);
+        }
+    }
+    // Remove our own keys.
+    for class in ["Directory", "Drive"] {
+        // Older versions set the default verb without a backup.
+        let base = format!(r"Software\Classes\{class}\shell");
+        if reg_get_sz(root, &base, None).as_deref() == Some(DFM_VERB) {
+            let _ = reg_delete_value(root, &base, None);
+        }
+        if let Err(e) = reg_delete_tree(root, &format!(r"{base}\{DFM_VERB}")) {
+            errors.push(e);
+        }
+    }
+    if scope == DefaultScope::User {
+        // Pure overrides in HKCU: whole keys can go (never under HKLM).
+        let _ = reg_delete_tree(root, &format!(r"{THIS_PC_CLSID}\shell\opennewwindow"));
+        let _ = reg_delete_tree(root, r"Software\Classes\Folder\shell\open\command");
+    }
+    let _ = reg_delete_tree(root, BACKUP_KEY);
     notify_assoc_changed();
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+}
+
+/// Per-user registration (no elevation).
+pub fn set_default_file_manager(exe: &Path) -> Result<(), String> {
+    set_default_file_manager_in(exe, DefaultScope::User)
+}
+
+/// Restores Explorer wherever this app is registered (machine-wide needs elevation).
+pub fn restore_windows_explorer() -> Result<(), String> {
+    restore_windows_explorer_in(DefaultScope::User)
+}
+
+/// Runs this exe elevated (UAC prompt) with `args` and waits for it.
+pub fn run_elevated(args: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let file = HSTRING::from(exe.as_os_str());
+    let params = HSTRING::from(args);
+    let verb = HSTRING::from("runas");
+    let hwnd = MAIN_HWND.load(Ordering::Relaxed);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: HWND(hwnd as *mut core::ffi::c_void),
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: 0,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut info).map_err(|e| e.message().to_string())?; // refused UAC -> error
+        if info.hProcess.is_invalid() {
+            return Ok(());
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 0u32;
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+        if code == 0 { Ok(()) } else { Err(format!("exit code {code}")) }
+    }
+}
+
+/// Command-line entry points used by the elevated instance.
+pub fn elevated_entry(args: &[String]) -> Option<i32> {
+    let scope = match args.get(1).map(String::as_str) {
+        Some("--fen-default-machine") => (true, DefaultScope::Machine),
+        Some("--fen-restore-machine") => (false, DefaultScope::Machine),
+        _ => return None,
+    };
+    let r = match scope {
+        (true, sc) => std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| set_default_file_manager_in(&exe, sc)),
+        (false, sc) => restore_windows_explorer_in(sc),
+    };
+    Some(if r.is_ok() { 0 } else { 1 })
+}
+
+/// Hands virtual folders (Control Panel, "::{CLSID}", "shell:...") back to
+/// Explorer, since the generic Folder verb may send them here.
+pub fn forward_to_explorer(args: &[std::ffi::OsString]) -> bool {
+    let Some(first) = args.get(1) else { return false };
+    let s = first.to_string_lossy();
+    if !(s.starts_with("::") || s.to_ascii_lowercase().starts_with("shell:")) {
+        return false;
+    }
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    std::process::Command::new(format!(r"{windir}\explorer.exe")).args(&args[1..]).spawn().is_ok()
 }

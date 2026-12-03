@@ -541,4 +541,14 @@ const FR: &[(&str, &str)] = &[
     ("For your Windows account only, no administrator rights needed. Keep the exe where it is (updates keep its place); if you delete it, restore Windows Explorer first.", "Pour votre compte Windows uniquement, sans droits administrateur. Gardez l'exe à son emplacement (les mises à jour le conservent) ; avant de le supprimer, rétablissez l'Explorateur Windows."),
     ("Folders now open in File Explorer Next", "Les dossiers s'ouvrent maintenant dans File Explorer Next"),
     ("Windows Explorer restored", "Explorateur Windows rétabli"),
+    // Default file manager: scopes
+    ("Administrator rights were not granted", "Les droits administrateur n'ont pas été accordés"),
+    ("Choose: your account only, or every user (administrator)", "Choisir : votre compte uniquement, ou tous les utilisateurs (administrateur)"),
+    ("File Explorer Next opens folders, drives, Win+E and \"Show in folder\" for every user.", "File Explorer Next ouvre les dossiers, les lecteurs, Win+E et « Afficher dans le dossier » pour tous les utilisateurs."),
+    ("File Explorer Next opens folders, drives, Win+E and \"Show in folder\" (your account).", "File Explorer Next ouvre les dossiers, les lecteurs, Win+E et « Afficher dans le dossier » (votre compte)."),
+    ("Folders now open in File Explorer Next (all users)", "Les dossiers s'ouvrent maintenant dans File Explorer Next (tous les utilisateurs)"),
+    ("For every user (administrator)...", "Pour tous les utilisateurs (administrateur)..."),
+    ("For my account (no administrator rights)", "Pour mon compte (sans droits administrateur)"),
+    ("Windows Explorer restored (all users)", "Explorateur Windows rétabli (tous les utilisateurs)"),
+    ("Your account: no administrator rights needed; also opens \"Show in folder\" from Chrome and other apps. Every user: asks for administrator rights. Keep the exe where it is (updates keep its place); restore Windows Explorer before deleting it.", "Votre compte : sans droits administrateur. Tous les utilisateurs : demande les droits administrateur. Dans les deux cas, « Afficher dans le dossier » de Chrome et des autres applications s'ouvre ici. Gardez l'exe à son emplacement (les mises à jour le conservent) ; rétablissez l'Explorateur Windows avant de le supprimer."),
 ];

@@ -208,8 +208,46 @@ fn app_icon() -> egui::IconData {
     }
 }
 
+/// Start location from the command line, accepting Explorer's syntax too:
+/// `folder`, `file` (opens its folder and selects it), `/select,file`,
+/// `/e,folder`, `/root,folder`, `/n`.
+fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
+    for a in args.iter().skip(1) {
+        let s = a.to_string_lossy();
+        let s = s.trim().trim_matches('"');
+        let lower = s.to_ascii_lowercase();
+        if lower == "/select" || lower == "/select," {
+            continue; // the next argument is the file to select
+        }
+        if let Some(rest) = ["/select,", "/e,", "/root,", "/n,"].iter().find_map(|p| lower.starts_with(p).then(|| &s[p.len()..])) {
+            let rest = rest.trim().trim_matches('"');
+            if !rest.is_empty() {
+                return Some(PathBuf::from(rest));
+            }
+            continue;
+        }
+        // Bare switches ("/n", "/e"): not paths (no separator after the slash).
+        let is_switch = s.starts_with('/') && s.len() <= 8 && !s[1..].contains(['/', '\\']);
+        if s.is_empty() || is_switch {
+            continue;
+        }
+        return Some(PathBuf::from(s));
+    }
+    None
+}
+
 fn main() -> eframe::Result {
-    let start: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // Elevated helper (default file manager for every user): do it and exit.
+    let str_args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(code) = platform::elevated_entry(&str_args) {
+        std::process::exit(code);
+    }
+    // Virtual folders (Control Panel...) sent by the Folder verb: Explorer's job.
+    if platform::forward_to_explorer(&args) {
+        return Ok(());
+    }
+    let start: Option<PathBuf> = start_arg(&args);
     if let Err(e) = db::init() {
         eprintln!("database unavailable: {e}");
     }
@@ -265,4 +303,26 @@ fn native_drag_out(ctx: &egui::Context) {
     platform::start_native_drag(&paths); // modal until dropped / cancelled
     RELEASE_AFTER_DRAG.store(true, std::sync::atomic::Ordering::Relaxed);
     ctx.request_repaint();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::start_arg;
+    use std::path::PathBuf;
+
+    fn args(v: &[&str]) -> Vec<std::ffi::OsString> {
+        std::iter::once("app").chain(v.iter().copied()).map(Into::into).collect()
+    }
+
+    #[test]
+    fn explorer_style_arguments() {
+        assert_eq!(start_arg(&args(&[])), None);
+        assert_eq!(start_arg(&args(&[r"C:\Users"])), Some(PathBuf::from(r"C:\Users")));
+        assert_eq!(start_arg(&args(&[r#""C:\Users\a b""#])), Some(PathBuf::from(r"C:\Users\a b")));
+        assert_eq!(start_arg(&args(&[r"/select,C:\d\f.zip"])), Some(PathBuf::from(r"C:\d\f.zip")));
+        assert_eq!(start_arg(&args(&["/select", r"C:\d\f.zip"])), Some(PathBuf::from(r"C:\d\f.zip")));
+        assert_eq!(start_arg(&args(&["/n", r"/e,C:\x"])), Some(PathBuf::from(r"C:\x")));
+        assert_eq!(start_arg(&args(&["/tmp/dir"])), Some(PathBuf::from("/tmp/dir")));
+        assert_eq!(start_arg(&args(&["/select,/tmp/a.txt"])), Some(PathBuf::from("/tmp/a.txt")));
+    }
 }

@@ -160,8 +160,9 @@ pub enum Cmd {
     /// Search every sub-folder of the current location (and file contents).
     DeepSearch { query: String, content: bool, pc: bool },
     StopSearch,
-    /// Make this app the default file manager (true) or restore Explorer.
-    SetDefaultFileManager(bool),
+    /// Make this app the default file manager (`set`) or restore Explorer;
+    /// `machine`: for every user (administrator, UAC prompt).
+    DefaultFileManager { set: bool, machine: bool },
     /// Add folders to the indexed locations.
     IndexFolders(Vec<PathBuf>),
     /// Check GitHub for a new version and show the update dialog.
@@ -274,10 +275,15 @@ impl App {
 
         // Initial tabs: command line path, else restored session, else Home.
         let mut locs: Vec<Location> = Vec::new();
+        let mut select_start: Option<PathBuf> = None;
         if let Some(p) = start {
             let p = util::expand_user_path(&p.to_string_lossy());
             if p.is_dir() {
                 locs.push(Location::Folder(p));
+            } else if let (true, Some(parent)) = (p.is_file(), p.parent()) {
+                // A file ("Show in folder", /select): open its folder, select it.
+                locs.push(Location::Folder(parent.to_path_buf()));
+                select_start = Some(p.clone());
             }
         }
         if locs.is_empty() && app.s.restore_tabs {
@@ -297,13 +303,19 @@ impl App {
             app.open_tab(l, false);
         }
         app.active = active;
+        if let (Some(sel), Some(t)) = (select_start, app.tabs.first_mut()) {
+            t.select_after_load = vec![sel];
+        }
         app.recent = db::get_recent(40);
         app.thumb_count = db::thumb_count();
         crate::updater::cleanup();
         // Default file manager: follow the exe if it moved.
-        if let (Some(reg), Ok(exe)) = (crate::platform::default_file_manager_exe(), std::env::current_exe()) {
+        // (Per user only: the machine-wide registration needs elevation.)
+        if let (Some((reg, crate::platform::DefaultScope::User)), Ok(exe)) =
+            (crate::platform::default_file_manager(), std::env::current_exe())
+        {
             if !util::paths_equal(&reg, &exe) {
-                let _ = crate::platform::set_default_file_manager(&exe);
+                let _ = crate::platform::set_default_file_manager_in(&exe, crate::platform::DefaultScope::User);
             }
         }
         if app.s.update_check && util::now_unix() - app.s.update_last_check >= crate::updater::AUTO_CHECK_INTERVAL {
@@ -1541,16 +1553,35 @@ impl App {
                     self.toast(&e);
                 }
             }
-            Cmd::SetDefaultFileManager(on) => {
-                let res = if on {
+            Cmd::DefaultFileManager { set, machine } => {
+                use crate::platform::DefaultScope;
+                let registered = crate::platform::default_file_manager().map(|(_, sc)| sc);
+                let machine = if set { machine } else { registered == Some(DefaultScope::Machine) };
+                if machine {
+                    // Elevated helper instance (UAC prompt), off the UI thread.
+                    let args = if set { "--fen-default-machine" } else { "--fen-restore-machine" };
+                    std::thread::spawn(move || {
+                        let msg = match crate::platform::run_elevated(args) {
+                            Ok(()) if set => t("Folders now open in File Explorer Next (all users)").to_string(),
+                            Ok(()) => t("Windows Explorer restored (all users)").to_string(),
+                            Err(e) => format!("{} : {e}", t("Administrator rights were not granted")),
+                        };
+                        crate::events::emit(AppEvent::Toast(msg));
+                    });
+                    if !set {
+                        let _ = crate::platform::restore_windows_explorer_in(DefaultScope::User);
+                    }
+                    return;
+                }
+                let res = if set {
                     std::env::current_exe()
                         .map_err(|e| e.to_string())
-                        .and_then(|exe| crate::platform::set_default_file_manager(&exe))
+                        .and_then(|exe| crate::platform::set_default_file_manager_in(&exe, DefaultScope::User))
                 } else {
-                    crate::platform::restore_windows_explorer()
+                    crate::platform::restore_windows_explorer_in(DefaultScope::User)
                 };
                 match res {
-                    Ok(()) if on => self.toast(t("Folders now open in File Explorer Next")),
+                    Ok(()) if set => self.toast(t("Folders now open in File Explorer Next")),
                     Ok(()) => self.toast(t("Windows Explorer restored")),
                     Err(e) => self.error(t("Default file manager"), e),
                 }

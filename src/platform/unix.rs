@@ -283,3 +283,33 @@ pub fn set_default_file_manager(_exe: &Path) -> Result<(), String> {
 pub fn restore_windows_explorer() -> Result<(), String> {
     Err(crate::i18n::t("Only available on Windows").to_string())
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultScope {
+    User,
+    Machine,
+}
+
+pub fn default_file_manager() -> Option<(PathBuf, DefaultScope)> {
+    None
+}
+
+pub fn set_default_file_manager_in(_exe: &Path, _scope: DefaultScope) -> Result<(), String> {
+    Err(crate::i18n::t("Only available on Windows").to_string())
+}
+
+pub fn restore_windows_explorer_in(_scope: DefaultScope) -> Result<(), String> {
+    Err(crate::i18n::t("Only available on Windows").to_string())
+}
+
+pub fn run_elevated(_args: &str) -> Result<(), String> {
+    Err(crate::i18n::t("Only available on Windows").to_string())
+}
+
+pub fn elevated_entry(_args: &[String]) -> Option<i32> {
+    None
+}
+
+pub fn forward_to_explorer(_args: &[std::ffi::OsString]) -> bool {
+    false
+}
