@@ -326,7 +326,10 @@ pub fn shell_image(path: &Path, size: u32, icon_only: bool) -> Option<ShellImage
         let p = HSTRING::from(path.as_os_str());
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&p, None).ok()?;
         let flags = if icon_only {
-            SIIGBF(SIIGBF_ICONONLY.0 | SIIGBF_BIGGERSIZEOK.0)
+            // The icon at exactly this size (Windows picks the image designed
+            // for it, like Explorer); no "bigger size OK" that would hand back
+            // a 256 px image to be shrunk (blurry) or a small one padded.
+            SIIGBF_ICONONLY
         } else {
             SIIGBF(SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0)
         };

@@ -35,6 +35,8 @@ struct Opts {
     tooltips: bool,
     color_compressed: bool,
     folder_previews: bool,
+    /// Physical pixels per logical point (system icons at exact sizes).
+    ppp: f32,
 }
 
 fn opts(app: &App) -> Opts {
@@ -50,6 +52,7 @@ fn opts(app: &App) -> Opts {
         tooltips: app.s.show_tooltips,
         color_compressed: app.s.color_compressed,
         folder_previews: app.s.folder_previews && app.s.thumbnails,
+        ppp: crate::events::egui_ctx().map(|c| c.pixels_per_point()).unwrap_or(1.0),
     }
 }
 
@@ -256,32 +259,45 @@ fn files(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn thumb_for(o: &Opts, e: &FileEntry, big: bool) -> Option<TextureHandle> {
+/// Thumbnail or system icon for an icon of `size` points. System icons come
+/// at the exact designed pixel size (16 px small icons in Details / List,
+/// like Explorer) so they stay crisp.
+fn thumb_for(o: &Opts, e: &FileEntry, size: f32, big: bool) -> Option<TextureHandle> {
     if !o.thumbs {
         return None;
     }
-    if big || matches!(e.kind(), FileKind::Executable | FileKind::Shortcut) || o.system_icons {
-        if !big && FileKind::is_builtin_image(&e.ext) {
-            return None;
-        }
-        crate::thumbs::get(e, o.system_icons)
-    } else {
-        None
+    let own_icon = matches!(e.kind(), FileKind::Executable | FileKind::Shortcut);
+    if !big && !o.system_icons && !own_icon {
+        return None;
     }
+    let px = (size * o.ppp).round().max(1.0) as u32;
+    crate::thumbs::get_sized(e, o.system_icons, px, big)
 }
 
 /// Paints a texture fitted (aspect preserved) into `area`, bottom-centered.
+/// A texture close to the area's size in physical pixels (system icons) is
+/// drawn 1:1, aligned on the pixel grid: no resampling, no blur.
 fn paint_thumb(ui: &Ui, area: Rect, tex: &TextureHandle, alpha: f32, p: &Palette, frame: bool) -> Rect {
+    let ppp = ui.ctx().pixels_per_point();
     let size = tex.size_vec2();
-    let scale = (area.width() / size.x).min(area.height() / size.y);
-    let draw = size * scale;
-    let r = Rect::from_min_size(pos2(area.center().x - draw.x / 2.0, area.max.y - draw.y), draw);
-    let r = if draw.y < area.height() * 0.98 {
-        Rect::from_center_size(area.center(), draw)
+    let native = size / ppp;
+    let ratio = (native.x / area.width()).max(native.y / area.height());
+    // Square textures (icons) only: content thumbnails always fit the area.
+    let r = if (size.x - size.y).abs() < 0.5 && (0.7..=1.08).contains(&ratio) {
+        let c = area.center();
+        let min = pos2(((c.x - native.x / 2.0) * ppp).round() / ppp, ((c.y - native.y / 2.0) * ppp).round() / ppp);
+        Rect::from_min_size(min, native)
     } else {
-        r
+        let scale = (area.width() / size.x).min(area.height() / size.y);
+        let draw = size * scale;
+        let r = Rect::from_min_size(pos2(area.center().x - draw.x / 2.0, area.max.y - draw.y), draw);
+        if draw.y < area.height() * 0.98 {
+            Rect::from_center_size(area.center(), draw)
+        } else {
+            r
+        }
     };
-    egui::Image::new((tex.id(), draw))
+    egui::Image::new((tex.id(), r.size()))
         .corner_radius(if frame { 6 } else { 0 })
         .tint(Color32::WHITE.gamma_multiply(alpha))
         .paint_at(ui, r);
@@ -748,7 +764,7 @@ fn details(app: &mut App, ui: &mut Ui) {
                 let cell = Rect::from_min_size(pos2(x, r.min.y), vec2(w, row_h));
                 if *col == Col::Name {
                     let icon_r = Rect::from_center_size(pos2(x + 12.0, r.center().y), vec2(18.0, 18.0));
-                    match thumb_for(&o, e, false) {
+                    match thumb_for(&o, e, 16.0, false) {
                         Some(tex) => {
                             paint_thumb(ui, icon_r, &tex, alpha, &p, false);
                         }
@@ -949,7 +965,7 @@ fn list(app: &mut App, ui: &mut Ui) {
                     x += 24.0;
                 }
                 let icon_r = Rect::from_center_size(pos2(x + 10.0, r.center().y), vec2(18.0, 18.0));
-                match thumb_for(&o, e, false) {
+                match thumb_for(&o, e, 16.0, false) {
                     Some(tex) => {
                         paint_thumb(ui, icon_r, &tex, alpha, &p, false);
                     }
@@ -1066,7 +1082,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
                 match flow {
                     Flow::Vertical => {
                         let ir = Rect::from_min_size(pos2(r.center().x - icon / 2.0, r.min.y + 8.0), vec2(icon, icon));
-                        match thumb_for(&o, e, big) {
+                        match thumb_for(&o, e, icon, big) {
                             Some(tex) => {
                                 let tr = paint_thumb(ui, ir, &tex, alpha, &p, matches!(e.kind(), FileKind::Image | FileKind::RawImage | FileKind::Video | FileKind::Pdf));
                                 if o.file_icon_on_thumbs && big && !e.is_dir {
@@ -1102,7 +1118,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
                             x += 24.0;
                         }
                         let ir = Rect::from_min_size(pos2(x, r.center().y - icon / 2.0), vec2(icon, icon));
-                        match thumb_for(&o, e, big) {
+                        match thumb_for(&o, e, icon, big) {
                             Some(tex) => {
                                 paint_thumb(ui, ir, &tex, alpha, &p, big);
                             }
