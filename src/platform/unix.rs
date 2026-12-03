@@ -234,3 +234,35 @@ pub fn has_folder_picker() -> bool {
 pub fn pick_folder(_title: &str) -> Option<PathBuf> {
     None
 }
+
+/// Is `path` on a removable or network file system (USB stick, NFS, SMB...)?
+pub fn is_external_location(path: &Path) -> bool {
+    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let mut best: Option<(usize, String, String)> = None;
+    for line in mounts.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(_dev), Some(mnt), Some(fs)) = (it.next(), it.next(), it.next()) else { continue };
+        let mnt = mnt.replace("\\040", " ");
+        if path.starts_with(&mnt) && best.as_ref().is_none_or(|b| mnt.len() > b.0) {
+            best = Some((mnt.len(), mnt, fs.to_string()));
+        }
+    }
+    let Some((_, mnt, fs)) = best else { return false };
+    let network = matches!(fs.as_str(), "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "fuse.sshfs" | "9p" | "davfs" | "fuse.rclone" | "afs");
+    let removable = mnt.starts_with("/media/") || mnt.starts_with("/run/media/") || mnt.starts_with("/mnt/");
+    network || removable
+}
+
+/// Dragging files to other applications is only implemented on Windows.
+pub fn has_native_drag() -> bool {
+    false
+}
+
+pub fn start_native_drag(_paths: &[PathBuf]) -> bool {
+    false
+}
+
+/// Windows font smoothing settings (enabled, ClearType, contrast): not here.
+pub fn font_smoothing() -> Option<(bool, bool, u32)> {
+    None
+}

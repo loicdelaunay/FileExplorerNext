@@ -753,3 +753,119 @@ pub fn pick_folder(title: &str) -> Option<PathBuf> {
         path
     }
 }
+
+/// Is `path` on a removable drive, a USB / SD / FireWire disk (often seen as
+/// "fixed"), or a network location (mapped drive or UNC path)?
+pub fn is_external_location(path: &Path) -> bool {
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, BusType1394, BusTypeSd, BusTypeUsb, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        FILE_FLAGS_AND_ATTRIBUTES,
+    };
+    use windows::Win32::System::Ioctl::{
+        PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR,
+        STORAGE_PROPERTY_QUERY,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+    let s = path.to_string_lossy();
+    if s.starts_with(r"\\?\UNC\") || (s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\")) {
+        return true; // \\server\share
+    }
+    let s = s.trim_start_matches(r"\\?\");
+    let b = s.as_bytes();
+    if b.len() < 2 || b[1] != b':' {
+        return false;
+    }
+    let letter = b[0] as char;
+    unsafe {
+        let root = HSTRING::from(format!("{letter}:\\"));
+        // DRIVE_REMOVABLE = 2, DRIVE_REMOTE = 4, DRIVE_CDROM = 5
+        if matches!(GetDriveTypeW(&root), 2 | 4 | 5) {
+            return true;
+        }
+        // External hard disks report "fixed": ask the storage bus type.
+        let dev = HSTRING::from(format!(r"\\.\{letter}:"));
+        let Ok(h) = CreateFileW(&dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) else {
+            return false;
+        };
+        let query = STORAGE_PROPERTY_QUERY {
+            PropertyId: StorageDeviceProperty,
+            QueryType: PropertyStandardQuery,
+            ..Default::default()
+        };
+        let mut desc = STORAGE_DEVICE_DESCRIPTOR::default();
+        let mut got = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&query as *const _ as *const core::ffi::c_void),
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some(&mut desc as *mut _ as *mut core::ffi::c_void),
+            std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() as u32,
+            Some(&mut got),
+            None,
+        )
+        .is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+        ok && (desc.BusType == BusTypeUsb || desc.BusType == BusTypeSd || desc.BusType == BusType1394 || desc.RemovableMedia)
+    }
+}
+
+pub fn has_native_drag() -> bool {
+    true
+}
+
+/// Hands a drag that left the window over to Windows (OLE drag and drop,
+/// like Explorer): browsers (Google Drive...), mail clients, other Explorer
+/// windows accept the files. Blocks until the drop; returns true if the
+/// target accepted it.
+pub fn start_native_drag(paths: &[PathBuf]) -> bool {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
+    unsafe {
+        let pidls: Vec<*mut ITEMIDLIST> = paths
+            .iter()
+            .map(|p| ILCreateFromPathW(&HSTRING::from(p.as_os_str())))
+            .filter(|p| !p.is_null())
+            .collect();
+        if pidls.is_empty() {
+            return false;
+        }
+        // Absolute PIDLs relative to the desktop (no common parent needed):
+        // the shell data object offers CF_HDROP, shell ID lists, file names...
+        let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
+        let data: windows::core::Result<IDataObject> = SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
+        let hwnd = MAIN_HWND.load(Ordering::Relaxed);
+        let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
+        // Default drop source and drag image provided by the shell.
+        let res = match data {
+            Ok(d) => SHDoDragDrop(owner, &d, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK),
+            Err(e) => Err(e),
+        };
+        for p in pidls {
+            ILFree(Some(p as *const ITEMIDLIST));
+        }
+        matches!(res, Ok(effect) if effect.0 != 0)
+    }
+}
+
+/// Windows font smoothing settings: (enabled, ClearType, ClearType contrast
+/// 1000..2200, default 1400).
+pub fn font_smoothing() -> Option<(bool, bool, u32)> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETFONTSMOOTHING, SPI_GETFONTSMOOTHINGCONTRAST, SPI_GETFONTSMOOTHINGTYPE,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    unsafe {
+        let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+        let mut enabled: i32 = 1;
+        SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, Some(&mut enabled as *mut _ as *mut core::ffi::c_void), none).ok()?;
+        let mut kind: u32 = 2;
+        let _ = SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, Some(&mut kind as *mut _ as *mut core::ffi::c_void), none);
+        let mut contrast: u32 = 1400;
+        let _ = SystemParametersInfoW(SPI_GETFONTSMOOTHINGCONTRAST, 0, Some(&mut contrast as *mut _ as *mut core::ffi::c_void), none);
+        // FE_FONTSMOOTHINGCLEARTYPE = 2
+        Some((enabled != 0, kind == 2, contrast))
+    }
+}

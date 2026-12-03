@@ -10,7 +10,35 @@ fn read_first(cands: Vec<std::path::PathBuf>) -> Option<Vec<u8>> {
     cands.into_iter().find_map(|p| std::fs::read(p).ok())
 }
 
+/// Fallback fonts already loaded (re-added when the fonts are reinstalled).
+static FALLBACKS: parking_lot::Mutex<Vec<(String, Vec<u8>, u32)>> = parking_lot::Mutex::new(Vec::new());
+
+/// Reinstalls the fonts (after the text rendering option changed).
+pub fn reinstall(ctx: &egui::Context) {
+    install_base(ctx);
+    let list = FALLBACKS.lock().clone();
+    add_fallbacks(ctx, list);
+}
+
 pub fn install(ctx: &egui::Context) {
+    install_base(ctx);
+    std::thread::Builder::new()
+        .name("fonts".into())
+        .spawn(|| {
+            let mut list = Vec::new();
+            for (i, (path, index)) in crate::platform::fallback_font_candidates().into_iter().enumerate() {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    list.push((format!("fallback-{i}"), bytes, index));
+                }
+            }
+            if !list.is_empty() {
+                crate::events::emit(crate::events::AppEvent::Fonts(list));
+            }
+        })
+        .ok();
+}
+
+fn install_base(ctx: &egui::Context) {
     let mut defs = FontDefinitions::default();
     let mut prop = defs
         .families
@@ -30,29 +58,27 @@ pub fn install(ctx: &egui::Context) {
     defs.families.insert(FontFamily::Proportional, prop);
     defs.families
         .insert(FontFamily::Name(FONT_SEMIBOLD.into()), semi);
+    // Text rendering option (hinting target per font).
+    for data in defs.font_data.values_mut() {
+        crate::ui::textrender::tweak(&mut Arc::make_mut(data).tweak);
+    }
     ctx.set_fonts(defs);
     egui_material_icons::initialize(ctx);
-
-    std::thread::Builder::new()
-        .name("fonts".into())
-        .spawn(|| {
-            let mut list = Vec::new();
-            for (i, (path, index)) in crate::platform::fallback_font_candidates().into_iter().enumerate() {
-                if let Ok(bytes) = std::fs::read(&path) {
-                    list.push((format!("fallback-{i}"), bytes, index));
-                }
-            }
-            if !list.is_empty() {
-                crate::events::emit(crate::events::AppEvent::Fonts(list));
-            }
-        })
-        .ok();
 }
 
 pub fn add_fallbacks(ctx: &egui::Context, list: Vec<(String, Vec<u8>, u32)>) {
+    {
+        let mut known = FALLBACKS.lock();
+        for item in &list {
+            if !known.iter().any(|k| k.0 == item.0) {
+                known.push(item.clone());
+            }
+        }
+    }
     for (name, bytes, index) in list {
         let mut data = FontData::from_owned(bytes);
         data.index = index;
+        crate::ui::textrender::tweak(&mut data.tweak);
         ctx.add_font(FontInsert::new(
             &name,
             data,

@@ -145,6 +145,8 @@ pub struct Settings {
     pub search_whole_pc: bool,
     /// Folder icons show previews of the pictures they contain.
     pub folder_previews: bool,
+    /// Text rendering ("antialiasing"); System = Windows settings (ClearType).
+    pub text_rendering: crate::ui::textrender::TextRendering,
     // --- Compression (right-click > Compress) ---
     pub compress_format: crate::compress::Format,
     /// 0 = store ... 5 = ultra.
@@ -222,6 +224,7 @@ impl Default for Settings {
             search_use_index: true,
             search_system_dirs: false,
             index_max_mb: 0,
+            text_rendering: crate::ui::textrender::TextRendering::System,
             compress_format: crate::compress::Format::ZipDeflate,
             compress_level: 3,
             compress_threads: 0,
@@ -351,6 +354,7 @@ impl Settings {
                 self.accent = d.accent;
                 self.lang = d.lang;
                 self.ui_scale = d.ui_scale;
+                self.text_rendering = d.text_rendering;
             }
             OptCat::Advanced => {
                 self.update_check = d.update_check;

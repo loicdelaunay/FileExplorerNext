@@ -15,6 +15,7 @@ pub mod searchpanel;
 pub mod palette;
 pub mod sidepane;
 pub mod statusbar;
+pub mod textrender;
 pub mod theme;
 pub mod titlebar;
 pub mod toolbar;

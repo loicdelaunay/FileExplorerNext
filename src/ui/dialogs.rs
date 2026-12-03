@@ -191,6 +191,34 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             Dialog::Update => {
                 keep = update(app, ui);
             }
+            Dialog::CancelledCopy(made) => {
+                ui.set_width(460.0);
+                title(ui, Some(icons::ICON_CANCEL), t("Copy cancelled"));
+                let what = if made.len() == 1 {
+                    format!("\"{}\"", util::file_name_of(&made[0]))
+                } else {
+                    format!("{} {}", made.len(), t("items"))
+                };
+                ui.label(egui::RichText::new(format!("{} {what}", t("Some items were already copied:"))).color(p.on_surface_variant));
+                ui.label(egui::RichText::new(t("Delete them from the destination, or keep them?")).color(p.on_surface_variant));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    for m in made.iter().take(50) {
+                        let g = widgets::elided(ui, &m.to_string_lossy(), theme::body(11.5), p.on_surface_variant, ui.available_width(), 1);
+                        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                        ui.painter().galley(r.min, g, p.on_surface_variant);
+                    }
+                });
+                buttons_right(ui, |ui| {
+                    if widgets::filled_button(ui, t("Delete copied items")).clicked() {
+                        crate::fs::ops::start(crate::fs::ops::Op::Delete { paths: made.clone(), permanent: true });
+                        keep = false;
+                    }
+                    if widgets::outlined_button(ui, t("Keep")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        keep = false;
+                    }
+                });
+            }
             Dialog::Compress => {
                 let mut close = false;
                 if let Some(job) = crate::ui::compressdlg::show(app, ui, &mut close) {
@@ -592,6 +620,7 @@ struct OpView {
     verified: u64,
     files: Vec<crate::fs::ops::FileRec>,
     failed: Vec<(PathBuf, PathBuf, String)>,
+    dest_external: bool,
 }
 
 /// Transfer cards (bottom-right), TeraCopy-like for the built-in engine:
@@ -644,6 +673,7 @@ pub fn progress(app: &mut App, ctx: &egui::Context) {
                         verified: s.verified,
                         files: if detailed { s.files.iter().rev().take(300).cloned().collect() } else { Vec::new() },
                         failed: s.failed.clone(),
+                        dest_external: s.dest_external,
                     }
                 };
                 if v.elapsed.as_millis() < 400 && !v.finished {
@@ -839,6 +869,25 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                 }
                 parts.push(fmt_duration(v.elapsed.as_secs_f64()));
                 ui.label(egui::RichText::new(parts.join(" · ")).font(theme::body(11.0)).color(p.on_surface_variant));
+
+                // Many files to a USB / network destination: one ZIP is much faster.
+                let remaining = if v.speed > 0.0 { v.total_b.saturating_sub(v.done_b) as f64 / v.speed } else { 0.0 };
+                if v.kind == OpKind::Copy && v.dest_external && v.total_items > 1000 && remaining > 120.0 && v.elapsed.as_secs() >= 3 {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let g = widgets::elided(ui, t("Many small files to a slow device:"), theme::body(11.5), p.on_surface_variant, ui.available_width() - 150.0, 2);
+                        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                        ui.painter().galley(r.min, g, p.on_surface_variant);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::pill_button(ui, Some(icons::ICON_FOLDER_ZIP), t("Copy as ZIP"), false, true, widgets::Variant::Tonal)
+                                .on_hover_text(t("Stops this copy, removes what it already copied, and writes everything as a single ZIP file to the destination: much faster for thousands of small files."))
+                                .clicked()
+                            {
+                                crate::fs::ops::switch_to_zip(op);
+                            }
+                        });
+                    });
+                }
             }
 
             // Details: recent files with their status (newest first).

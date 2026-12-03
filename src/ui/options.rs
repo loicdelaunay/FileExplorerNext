@@ -567,6 +567,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
         &[(None, t("Automatic")), (Some(Lang::En), "English"), (Some(Lang::Fr), "Français")],
     );
     segmented(ui, t("UI scale"), &mut s.ui_scale, &[(0.9, "90%"), (1.0, "100%"), (1.1, "110%"), (1.25, "125%")]);
+    text_rendering(app, ui);
 }
 
 fn advanced(app: &mut App, ui: &mut Ui) {
@@ -630,5 +631,30 @@ fn updates(app: &mut App, ui: &mut Ui) {
             }
             State::Ready { .. } | State::Idle => {}
         }
+    });
+}
+
+fn text_rendering(app: &mut App, ui: &mut Ui) {
+    use crate::ui::textrender::TextRendering;
+    let p = app.pal;
+    group(ui, t("Text rendering"));
+    for r in TextRendering::ALL {
+        let (label, sub) = match r {
+            TextRendering::System => (t("System (Windows settings)"), t("ClearType when it is enabled in Windows, with its contrast")),
+            TextRendering::ClearType => ("ClearType", t("Crisp, aligned on pixels, slightly darker")),
+            TextRendering::Smooth => (t("Smooth"), t("Softer shapes, sub-pixel positioning")),
+            TextRendering::Sharp => (t("Sharp (pixel perfect)"), t("Strongest pixel alignment, like font smoothing off")),
+            TextRendering::Unhinted => (t("Unhinted"), t("Shapes exactly as designed, no pixel alignment")),
+        };
+        if radio(ui, app.s.text_rendering == r, &format!("{label} \u{2014} {sub}"), true) {
+            app.s.text_rendering = r;
+        }
+    }
+    // Sample in the current rendering.
+    ui.add_space(4.0);
+    egui::Frame::new().fill(p.surface_lowest).corner_radius(10).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new("Explorateur de fichiers — Documents  ·  Téléchargements  ·  1 234 Ko").font(theme::body(13.0)).color(p.on_surface));
+        ui.label(egui::RichText::new("The quick brown fox jumps over the lazy dog 0123456789").font(theme::body(11.5)).color(p.on_surface_variant));
     });
 }

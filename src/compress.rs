@@ -38,6 +38,8 @@ impl Format {
     }
 }
 
+static NEXT_PART: AtomicUsize = AtomicUsize::new(0);
+
 /// Compression presets, from "store" (0) to "ultra" (5).
 pub const LEVELS: usize = 6;
 
@@ -54,6 +56,10 @@ pub struct Job {
     pub solid: bool,
     /// 7z with password: also encrypt the file names.
     pub encrypt_names: bool,
+    /// Where the multi-threaded ZIP writes its part archives (default: next
+    /// to the destination). A local folder avoids writing twice to a slow
+    /// USB / network destination.
+    pub work_dir: Option<PathBuf>,
 }
 
 /// Progress callbacks (bytes read from the sources, current file).
@@ -250,7 +256,12 @@ fn zip(job: &Job, items: &[Item], tmp: &Path, prog: &Progress) -> Result<(), Str
         order.sort_by_key(|i| std::cmp::Reverse(i.size));
         let next = AtomicUsize::new(0);
         let error: Mutex<Option<String>> = Mutex::new(None);
-        let parts: Vec<PathBuf> = (0..threads).map(|i| tmp.with_extension(format!("part{i}"))).collect();
+        let parts: Vec<PathBuf> = (0..threads)
+            .map(|i| match &job.work_dir {
+                Some(d) => d.join(format!("fen-zip-{}-{}-{i}.part", std::process::id(), NEXT_PART.fetch_add(1, Ordering::Relaxed))),
+                None => tmp.with_extension(format!("part{i}")),
+            })
+            .collect();
         std::thread::scope(|s| {
             for part in &parts {
                 let (order, next, error) = (&order, &next, &error);
@@ -430,6 +441,7 @@ mod tests {
             password: password.map(str::to_string),
             solid,
             encrypt_names: true,
+            work_dir: None,
         }
     }
 
@@ -519,6 +531,7 @@ mod bench {
                     password: None,
                     solid: true,
                     encrypt_names: false,
+                    work_dir: None,
                 };
                 let t = std::time::Instant::now();
                 run_simple(&job).unwrap();

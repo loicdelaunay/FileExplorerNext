@@ -67,7 +67,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut x = tabs_area.min.x;
     for i in 0..n {
         let r = Rect::from_min_size(pos2(x, tabs_area.min.y), vec2(tab_w, tabs_area.height()));
-        tab_ui(app, ui, i, r);
+        // Clickable up to the top edge of the window (Fitts's law: with the
+        // window maximized, throwing the mouse to the top of the screen lands
+        // on the tab). A thin strip stays for resizing when not maximized.
+        let mut hit = r.with_min_y(rect.min.y + if maximized { 0.0 } else { 5.0 });
+        hit.max.x += 2.0; // no dead gap between tabs
+        if i == 0 && maximized {
+            hit.min.x = rect.min.x; // and the screen's top-left corner
+        }
+        tab_ui(app, ui, i, r, hit);
         x += tab_w + 2.0;
     }
     // New tab button.
@@ -78,11 +86,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect) {
+fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect, hit: Rect) {
     let p = app.pal;
     let active = i == app.active;
     let id = ui.scope_id().with(("tab", app.tabs[i].id));
-    let resp = ui.interact(r, id, Sense::click_and_drag());
+    let resp = ui.interact(hit, id, Sense::click_and_drag());
     // Drag to reorder tabs.
     if resp.drag_started() && !active {
         app.cmds.push(Cmd::SelectTab(i));

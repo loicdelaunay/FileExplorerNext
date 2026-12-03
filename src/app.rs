@@ -68,6 +68,8 @@ pub enum Dialog {
     EditFavorite(usize),
     /// Create an archive (state in `App::compress_ui`).
     Compress,
+    /// A copy was cancelled: delete the items already copied?
+    CancelledCopy(Vec<PathBuf>),
     /// Transfers interrupted by a previous exit (built-in copy engine).
     ResumeJobs(Vec<db::Job>),
     /// New version from the GitHub releases (state lives in `updater`).
@@ -200,6 +202,8 @@ pub struct App {
     pub options_tab: crate::settings::OptCat,
     restarting: bool,
     pub compress_ui: Option<crate::ui::compressdlg::CompressUi>,
+    /// Fonts must be reinstalled (text rendering option changed).
+    pub fonts_dirty: bool,
 }
 
 static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
@@ -218,6 +222,7 @@ impl App {
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
         crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
+        crate::ui::textrender::set_current(crate::ui::textrender::resolve(s.text_rendering));
         crate::ui::fonts::install(ctx);
         crate::thumbs::init();
         crate::fs::drives::refresh_async();
@@ -261,6 +266,7 @@ impl App {
             options_tab: crate::settings::OptCat::General,
             restarting: false,
             compress_ui: None,
+            fonts_dirty: false,
         };
         app.apply_theme(ctx);
 
@@ -346,6 +352,11 @@ impl App {
         if s.theme != old.theme || s.accent != old.accent || s.ui_scale != old.ui_scale {
             self.force_theme_refresh();
         }
+        if s.text_rendering != old.text_rendering {
+            crate::ui::textrender::set_current(crate::ui::textrender::resolve(s.text_rendering));
+            self.fonts_dirty = true;
+            self.force_theme_refresh();
+        }
         if s.lang != old.lang {
             crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
         }
@@ -388,6 +399,9 @@ impl App {
     }
 
     pub fn apply_theme(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.fonts_dirty) {
+            crate::ui::fonts::reinstall(ctx);
+        }
         let dark = self.is_dark(ctx);
         let seed = theme::seed_color(self.s.accent);
         if self.theme_key == Some((dark, seed)) {
@@ -398,6 +412,7 @@ impl App {
         theme::apply(ctx, &self.pal);
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         theme::apply(ctx, &self.pal);
+        crate::ui::textrender::apply_style(ctx);
     }
 
     pub fn force_theme_refresh(&mut self) {
@@ -928,6 +943,11 @@ impl App {
                         t.from_index = from_index;
                         t.view_dirty = true;
                         apply_select_after_load(t);
+                    }
+                }
+                AppEvent::CopyCancelled(made) => {
+                    if self.dialog.is_none() {
+                        self.dialog = Some(Dialog::CancelledCopy(made));
                     }
                 }
                 AppEvent::DirChanged(dir) => {

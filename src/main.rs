@@ -68,6 +68,7 @@ impl eframe::App for Shell {
         ui::dialogs::progress(app, &ctx);
         ui::dialogs::toasts(app, &ctx);
         ui::dialogs::drag_ghost(app, &ctx);
+        native_drag_out(&ctx);
         app.run_cmds(&ctx);
 
         // Remember window size / maximized state.
@@ -126,6 +127,16 @@ impl eframe::App for Shell {
     /// even when the clipboard holds files, not text). Text fields still get
     /// Copy / Cut / Paste: we translate the keys for them here.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // The native drag swallowed the mouse-up: tell egui the button is released.
+        if RELEASE_AFTER_DRAG.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
+            raw.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            });
+        }
         if !ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -230,4 +241,28 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+static RELEASE_AFTER_DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// An internal drag (files) that leaves the window becomes a native drag, so
+/// files can be dropped on other applications (browser upload, mail, other
+/// Explorer windows), like Windows Explorer.
+fn native_drag_out(ctx: &egui::Context) {
+    if !platform::has_native_drag() {
+        return;
+    }
+    let Some(payload) = egui::DragAndDrop::payload::<app::DragPayload>(ctx) else { return };
+    let (down, hover, latest) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.hover_pos(), i.pointer.latest_pos()));
+    let inside = ctx.content_rect().shrink(2.0);
+    let outside = hover.is_none() || latest.is_some_and(|p| !inside.contains(p));
+    if !(down && outside) || payload.paths.is_empty() {
+        return;
+    }
+    let paths = payload.paths.clone();
+    egui::DragAndDrop::clear_payload(ctx);
+    ctx.stop_dragging();
+    platform::start_native_drag(&paths); // modal until dropped / cancelled
+    RELEASE_AFTER_DRAG.store(true, std::sync::atomic::Ordering::Relaxed);
+    ctx.request_repaint();
 }

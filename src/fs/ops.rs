@@ -78,6 +78,15 @@ pub struct OpState {
     pub job: Option<i64>,
     /// Bytes already present when resuming (excluded from the speed).
     pub resumed_bytes: u64,
+    /// Copy: sources and destination folder (for "Copy as ZIP").
+    pub srcs: Vec<PathBuf>,
+    pub dest: Option<PathBuf>,
+    /// The destination is a removable / USB / network location.
+    pub dest_external: bool,
+    /// "Copy as ZIP" clicked: cancel, then compress into a ZIP instead.
+    pub switch_zip: bool,
+    /// Top-level items this copy created (offered for deletion on cancel).
+    pub made: Vec<PathBuf>,
 }
 
 impl OpState {
@@ -204,6 +213,11 @@ fn new_state(kind: OpKind, title: String, count: usize, job: Option<i64>) -> OpH
         paused_time: std::time::Duration::ZERO,
         job,
         resumed_bytes: 0,
+        srcs: Vec::new(),
+        dest: None,
+        dest_external: false,
+        switch_zip: false,
+        made: Vec::new(),
     }))
 }
 
@@ -251,6 +265,11 @@ pub fn start(op: Op) {
         _ => None,
     };
     let state = new_state(kind, title, count, job);
+    if let Op::Copy { srcs, dest } = &op {
+        let mut s = state.lock();
+        s.srcs = srcs.clone();
+        s.dest = Some(dest.clone());
+    }
     ops().lock().push(state.clone());
     if let Some(id) = job {
         let st = state.clone();
@@ -288,6 +307,9 @@ pub fn start(op: Op) {
                     )));
                 }
             }
+            if cancelled {
+                after_cancel(&state);
+            }
             let (error, refresh, select) = match result {
                 Ok((refresh, select)) => (None, refresh, select),
                 Err((e, refresh)) => (Some(e), refresh, Vec::new()),
@@ -299,6 +321,49 @@ pub fn start(op: Op) {
             });
         })
         .ok();
+}
+
+/// A copy was cancelled: switch to a ZIP ("Copy as ZIP"), or offer to
+/// delete what was already copied.
+fn after_cancel(st: &OpHandle) {
+    let (switch, made, kind, srcs, dest) = {
+        let s = st.lock();
+        (s.switch_zip, s.made.clone(), s.kind, s.srcs.clone(), s.dest.clone())
+    };
+    if kind != OpKind::Copy {
+        return; // never offer to delete moved files
+    }
+    if switch {
+        for p in &made {
+            let _ = remove_path(p);
+        }
+        if let Some(dest) = dest {
+            let format = crate::compress::Format::ZipDeflate;
+            let job = crate::compress::Job {
+                dest: crate::compress::default_dest(&srcs, &dest, format),
+                srcs,
+                format,
+                level: 2, // "Fast": the device is the bottleneck
+                threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
+                password: None,
+                solid: false,
+                encrypt_names: false,
+                // Part archives on the local disk: the slow device is written once.
+                work_dir: Some(std::env::temp_dir()),
+            };
+            start(Op::Compress(job));
+        }
+    } else if !made.is_empty() {
+        emit(AppEvent::CopyCancelled(made));
+    }
+}
+
+/// Starts "Copy as ZIP" for a running copy.
+pub fn switch_to_zip(op: &OpHandle) {
+    let mut s = op.lock();
+    s.switch_zip = true;
+    s.paused.store(false, Ordering::Relaxed);
+    s.cancel.store(true, Ordering::Relaxed);
 }
 
 fn describe(paths: &[PathBuf]) -> String {
@@ -343,7 +408,10 @@ fn run(op: Op, st: &OpHandle) -> OpResult {
             crate::platform::shell_transfer(&srcs, &dest, is_move).map_err(|e| (e, refresh.clone()))?;
             Ok((refresh, Vec::new()))
         }
-        Op::Copy { srcs, dest } => transfer(srcs, dest, false, false, st),
+        Op::Copy { srcs, dest } => {
+            st.lock().dest_external = crate::platform::is_external_location(&dest);
+            transfer(srcs, dest, false, false, st)
+        }
         Op::Move { srcs, dest } => transfer(srcs, dest, true, false, st),
         Op::Resume { srcs, dest, is_move, .. } => transfer(srcs, dest, is_move, true, st),
         Op::Retry(pairs) => retry(pairs, st),
@@ -596,6 +664,8 @@ fn transfer(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool, st: 
     let mut ctx = Ctx::new(st, resume);
     let mut moved_pairs = Vec::new();
     let mut errors = Vec::new();
+    // Top-level items that did not exist before this copy.
+    let mut made: Vec<PathBuf> = Vec::new();
 
     for src in &srcs {
         if ctx.cancelled() {
@@ -673,6 +743,9 @@ fn transfer(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool, st: 
                 Err(e) => errors.push(format!("{}: {}", util::file_name_of(src), e)),
             }
         } else {
+            if !dst.exists() {
+                made.push(dst.clone());
+            }
             match copy_item(src, &dst, &mut ctx) {
                 Ok(()) => ctx.created.push(dst),
                 Err(e) => errors.push(format!("{}: {}", util::file_name_of(src), e)),
@@ -680,6 +753,10 @@ fn transfer(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool, st: 
         }
     }
 
+    if ctx.cancelled() && !is_move {
+        made.retain(|p| p.exists());
+        st.lock().made = made;
+    }
     if is_move && !moved_pairs.is_empty() {
         undo_push(UndoAction::Moved(moved_pairs));
     } else if !is_move && !ctx.created.is_empty() {
@@ -1165,6 +1242,45 @@ mod tests {
         assert_eq!(s.failed.len(), 1, "{:?}", s.failed);
         assert_eq!(s.failed[0].0, missing);
         drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn copy_as_zip_after_cancel() {
+        let d = tmpdir("tozip");
+        let src = d.join("photos");
+        std::fs::create_dir_all(&src).unwrap();
+        for i in 0..30 {
+            std::fs::write(src.join(format!("p{i}.txt")), format!("data {i}").repeat(500)).unwrap();
+        }
+        let dest = d.join("usb");
+        std::fs::create_dir_all(dest.join("photos")).unwrap();
+        std::fs::write(dest.join("photos/p0.txt"), b"partial").unwrap();
+        // State of a copy cancelled by "Copy as ZIP" after it created dest/photos.
+        let st = new_state(OpKind::Copy, String::new(), 1, None);
+        {
+            let mut s = st.lock();
+            s.srcs = vec![src.clone()];
+            s.dest = Some(dest.clone());
+            s.switch_zip = true;
+            s.made = vec![dest.join("photos")];
+        }
+        after_cancel(&st);
+        assert!(!dest.join("photos").exists(), "partial copy removed");
+        let zip = dest.join("photos.zip");
+        for _ in 0..200 {
+            if zip.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let mut a = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        assert_eq!(a.len(), 31, "30 files + folder");
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut a.by_name("photos/p7.txt").unwrap(), &mut s).unwrap();
+        assert_eq!(s, "data 7".repeat(500));
+        let leftovers = std::fs::read_dir(&dest).unwrap().count();
+        assert_eq!(leftovers, 1, "only the zip at the destination (parts were local)");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -101,6 +101,7 @@ impl CompressUi {
             password: Some(self.password.clone()).filter(|p| !p.is_empty()),
             solid: self.solid,
             encrypt_names: self.encrypt_names,
+            work_dir: None,
         }
     }
 }

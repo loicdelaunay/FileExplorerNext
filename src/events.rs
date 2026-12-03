@@ -49,6 +49,8 @@ pub enum AppEvent {
         from_index: bool,
     },
     DirChanged(PathBuf),
+    /// A copy was cancelled; these top-level items were already copied.
+    CopyCancelled(Vec<PathBuf>),
     TreeChildren {
         path: PathBuf,
         dirs: Vec<PathBuf>,
