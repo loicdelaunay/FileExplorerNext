@@ -421,7 +421,12 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
     }
     // Drop target: folders receive into themselves, files into the current folder.
     if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
-        let dest = if is_dir {
+        // Released on one of the dragged folders (e.g. a small jitter on the
+        // item being dragged): nothing, like Explorer.
+        let onto_itself = payload.paths.iter().any(|x| util::paths_equal(x, &path));
+        let dest = if onto_itself {
+            None
+        } else if is_dir {
             Some(path.clone())
         } else {
             app.tabs[ti].loc.target_dir().map(Path::to_path_buf)
@@ -508,17 +513,23 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
         app.tabs[ti].marquee = None;
         app.update_preview();
     }
-    if let Some(payload) = bg.dnd_release_payload::<DragPayload>() {
-        if let Some(dest) = app.tabs[ti].loc.target_dir().map(Path::to_path_buf) {
-            let copy = (mods.command || !same_volume(&payload.paths, &dest)) && !mods.shift;
-            app.cmds.push(Cmd::Drop {
-                paths: payload.paths.clone(),
-                dest,
-                copy,
-            });
-        }
-    }
     bg.context_menu(|ui| menus::background_menu(app, ui));
+}
+
+/// Drop on the free space: into the current folder. Called after the items:
+/// the background also contains the pointer when it is over an item, and the
+/// first one to ask takes the payload (a folder under the pointer must win).
+fn background_drop(app: &mut App, ui: &Ui, bg: &Response) {
+    let Some(payload) = bg.dnd_release_payload::<DragPayload>() else { return };
+    let mods = ui.input(|i| i.modifiers);
+    if let Some(dest) = app.tab().loc.target_dir().map(Path::to_path_buf) {
+        let copy = (mods.command || !same_volume(&payload.paths, &dest)) && !mods.shift;
+        app.cmds.push(Cmd::Drop {
+            paths: payload.paths.clone(),
+            dest,
+            copy,
+        });
+    }
 }
 
 /// Selection rectangle, painted after the items so it stays on top of them.
@@ -789,6 +800,7 @@ fn details(app: &mut App, ui: &mut Ui) {
             }
             handle_item(app, ui, &resp, idx, &o);
         }
+        background_drop(app, ui, &bg);
         if let Some(rr) = rename_rect {
             rename_editor(app, ui, rr, false);
         }
@@ -982,6 +994,7 @@ fn list(app: &mut App, ui: &mut Ui) {
                 handle_item(app, ui, &resp, idx, &o);
             }
         }
+        background_drop(app, ui, &bg);
         if let Some(rr) = rename_rect {
             rename_editor(app, ui, rr, false);
         }
@@ -1192,6 +1205,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
                 handle_item(app, ui, &resp, idx, &o);
             }
         }
+        background_drop(app, ui, &bg);
         if let Some(rr) = rename_rect {
             rename_editor(app, ui, rr, flow == Flow::Vertical);
         }
