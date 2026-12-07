@@ -82,3 +82,38 @@ jobs:
         run: cargo test
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
+
+  # Automatic release: when a push on the default branch or a work branch
+  # (ccr-*) passes Windows + Linux and no release exists yet for the version
+  # in Cargo.toml, publish "v<version>" with the exe and its checksum (the
+  # notes come from docs/RELEASE_NOTES.md). To ship a new version, bump
+  # `version` in Cargo.toml and push.
+  auto-release:
+    name: Auto release (new version in Cargo.toml)
+    needs: [windows, linux]
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') &&
+      (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'ccr-'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: FileExplorerNext-windows-x64
+          path: dist
+      - name: Publish the release if this version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $tag already exists: nothing to do."
+            exit 0
+          fi
+          gh release create "$tag" dist/FileExplorerNext.exe dist/FileExplorerNext.exe.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "File Explorer Next $version" --notes-file docs/RELEASE_NOTES.md
+          echo "Published $tag"

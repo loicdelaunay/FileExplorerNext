@@ -28,11 +28,7 @@ Options → Avancé → *Mises à jour* : vérification automatique, préversion
 *Rechercher les mises à jour* (aussi dans Ctrl+K → `>`). HTTPS via le magasin de certificats du
 système et la variable `HTTPS_PROXY` si elle est définie.
 
-**Publier une version** : augmenter `version` dans `Cargo.toml` (la version de la release doit être
-supérieure à celle des exe installés), pousser, puis créer la release `vX.Y.Z` sur GitHub (ou pousser
-le tag) : le workflow y joint `FileExplorerNext.exe` et `FileExplorerNext.exe.sha256`, les deux
-fichiers dont l'auto-update a besoin. `FEN_UPDATE_FROM=0.0.1` fait croire à l'application qu'elle est
-plus ancienne, pour essayer le processus.
+**Publier une version** : augmenter `version` dans `Cargo.toml` (la version doit être supérieure à celle des exe installés), mettre à jour `docs/RELEASE_NOTES.md`, pousser. Quand les jobs Windows et Linux passent sur la branche par défaut ou une branche `ccr-*`, le job *Auto release* publie automatiquement la release `vX.Y.Z` avec `FileExplorerNext.exe` et `FileExplorerNext.exe.sha256` (les deux fichiers dont l'auto-update a besoin) ; rien n'est fait si cette version est déjà publiée. Pousser un tag `v*` ou publier une release à la main fonctionne toujours. `FEN_UPDATE_FROM=0.0.1` fait croire à l'application qu'elle est plus ancienne, pour essayer la mise à jour.
 
 ## Points forts
 
