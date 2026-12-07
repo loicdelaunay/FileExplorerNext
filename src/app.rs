@@ -110,6 +110,13 @@ pub struct DragPayload {
     pub paths: Vec<PathBuf>,
 }
 
+/// Drag of a pinned folder to reorder Quick access.
+#[derive(Clone)]
+pub struct PinDrag {
+    pub index: usize,
+    pub name: String,
+}
+
 /// Actions requested by the UI, executed after the frame's widgets.
 pub enum Cmd {
     Navigate(Location),
@@ -149,6 +156,8 @@ pub enum Cmd {
     Properties(Vec<PathBuf>),
     NativeMenu(Vec<PathBuf>),
     Pin(PathBuf),
+    /// Reorder Quick access: the pin at `from` goes before index `to`.
+    MovePin { from: usize, to: usize },
     Unpin(PathBuf),
     SetView(ViewMode),
     SetSort(SortColumn),
@@ -1569,6 +1578,14 @@ impl App {
             Cmd::Pin(p) => {
                 if !self.pins.iter().any(|x| util::paths_equal(x, &p)) {
                     self.pins.push(p);
+                    self.save_pins();
+                }
+            }
+            Cmd::MovePin { from, to } => {
+                if from < self.pins.len() {
+                    let p = self.pins.remove(from);
+                    let to = if to > from { to - 1 } else { to }.min(self.pins.len());
+                    self.pins.insert(to, p);
                     self.save_pins();
                 }
             }

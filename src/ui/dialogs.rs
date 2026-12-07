@@ -1139,6 +1139,10 @@ pub fn toasts(app: &mut App, ctx: &egui::Context) {
 
 /// Ghost following the pointer while dragging items.
 pub fn drag_ghost(app: &App, ctx: &egui::Context) {
+    if let Some(pin) = egui::DragAndDrop::payload::<crate::app::PinDrag>(ctx) {
+        pin_ghost(app, ctx, &pin.name);
+        return;
+    }
     let Some(payload) = egui::DragAndDrop::payload::<DragPayload>(ctx) else { return };
     let Some(pos) = ctx.pointer_latest_pos() else { return };
     let p = app.pal;
@@ -1164,4 +1168,17 @@ pub fn drag_ghost(app: &App, ctx: &egui::Context) {
         painter.text(b, Align2::CENTER_CENTER, n.to_string(), theme::semibold(11.0), p.on_primary);
     }
     let _ = StrokeKind::Inside;
+}
+
+/// Ghost of a pinned folder being moved in Quick access.
+fn pin_ghost(app: &App, ctx: &egui::Context, name: &str) {
+    let Some(pos) = ctx.pointer_latest_pos() else { return };
+    let p = app.pal;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("pin-ghost")));
+    let galley = painter.layout_no_wrap(name.to_string(), theme::body(12.5), p.on_primary_container);
+    let r = Rect::from_min_size(pos + vec2(14.0, 14.0), galley.size() + vec2(44.0, 16.0));
+    painter.rect_filled(r.translate(vec2(0.0, 3.0)), 12, p.shadow);
+    painter.rect_filled(r, 12, p.primary_container);
+    icons::paint(&painter, pos2(r.min.x + 18.0, r.center().y), icons::filled(icons::ICON_PUSH_PIN), 16.0, p.on_primary_container);
+    painter.galley(pos2(r.min.x + 32.0, r.center().y - galley.size().y / 2.0), galley, p.on_primary_container);
 }

@@ -1,7 +1,7 @@
 //! Navigation pane: Home, Gallery, pinned folders, This PC tree with drives,
 //! Recycle Bin. Folder children are listed asynchronously.
 
-use crate::app::{App, Cmd, DragPayload};
+use crate::app::{App, Cmd, DragPayload, PinDrag};
 use crate::i18n::t;
 use crate::model::Location;
 use crate::ui::icons::{self, Icon};
@@ -22,6 +22,8 @@ struct Row<'a> {
     pinned: bool,
     /// Index in the favorites (favorite rows have their own menu).
     fav: Option<usize>,
+    /// Index in the pinned folders (drag to reorder).
+    pin_index: Option<usize>,
     /// For favorite files: opened instead of navigated to.
     file: Option<PathBuf>,
 }
@@ -51,6 +53,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 expandable: None,
                 pinned: false,
                 fav: None,
+                pin_index: None,
                 file: None,
             });
             let gallery = t("Gallery").to_string();
@@ -64,12 +67,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 expandable: None,
                 pinned: false,
                 fav: None,
+                pin_index: None,
                 file: None,
             });
             separator(ui);
 
             let pins = app.pins.clone();
-            for pin in &pins {
+            for (pin_i, pin) in pins.iter().enumerate() {
                 let (icon, color) = match crate::fs::known::kind_of(pin) {
                     Some(k) => (icons::known_icon(k), icons::known_color(k, &p)),
                     None => (icons::filled(icons::ICON_FOLDER), p.folder),
@@ -87,6 +91,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     expandable: if has_children == Some(false) { None } else { Some(expanded) },
                     pinned: true,
                     fav: None,
+                    pin_index: Some(pin_i),
                     file: None,
                 });
                 if expanded {
@@ -107,6 +112,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 expandable: Some(open),
                 pinned: false,
                 fav: None,
+                pin_index: None,
                 file: None,
             });
             if r {
@@ -127,6 +133,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         expandable: Some(expanded),
                         pinned: false,
                         fav: None,
+                        pin_index: None,
                         file: None,
                     });
                     if expanded {
@@ -146,6 +153,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 expandable: None,
                 pinned: false,
                 fav: None,
+                pin_index: None,
                 file: None,
             });
             ui.add_space(12.0);
@@ -179,6 +187,7 @@ fn favorites(app: &mut App, ui: &mut Ui) {
             expandable: if !is_dir || has_children == Some(false) { None } else { Some(expanded) },
             pinned: false,
             fav: Some(i),
+            pin_index: None,
             file,
         });
         if expanded {
@@ -229,6 +238,7 @@ fn children(app: &mut App, ui: &mut Ui, path: &PathBuf, depth: usize) {
                     expandable: if has_children == Some(false) { None } else { Some(expanded) },
                     pinned: false,
                     fav: None,
+                    pin_index: None,
                     file: None,
                 });
                 if expanded {
@@ -245,7 +255,8 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
     let p = app.pal;
     let h = if app.s.compact { 28.0 } else { 32.0 };
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let sense = if r.pin_index.is_some() { Sense::click_and_drag() } else { Sense::click() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
     let row_rect = rect.shrink2(vec2(8.0, 0.0));
     let current = r.file.is_none() && app.tab().loc.search_root() == &r.loc;
     if current && app.tree.reveal && r.depth > 0 {
@@ -292,6 +303,10 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
         icons::paint(painter, pos2(row_rect.max.x - 14.0, rect.center().y), icons::outlined(icons::ICON_PUSH_PIN), 15.0, p.on_surface_variant);
     }
 
+    // After painting: the insertion line stays on top of the row.
+    if let Some(i) = r.pin_index {
+        pin_reorder(app, ui, &resp, i, r.label, false);
+    }
     let mut toggled = false;
     if resp.clicked() && !chevron_clicked && r.file.is_some() {
         app.cmds.push(Cmd::OpenPath(r.file.clone().unwrap_or_default()));
@@ -315,7 +330,8 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
     if resp.middle_clicked() && r.file.is_none() {
         app.cmds.push(Cmd::NewTab(Some(r.loc.clone())));
     }
-    if let (Some(payload), Location::Folder(dest), None) = (resp.dnd_release_payload::<DragPayload>(), &r.loc, &r.file) {
+    let files_dropped = if drag { resp.dnd_release_payload::<DragPayload>() } else { None };
+    if let (Some(payload), Location::Folder(dest), None) = (files_dropped, &r.loc, &r.file) {
         let copy = ui.input(|i| i.modifiers.command) || !crate::ui::content::same_volume(&payload.paths, dest);
         let copy = copy && !ui.input(|i| i.modifiers.shift);
         app.cmds.push(Cmd::Drop {
@@ -415,4 +431,36 @@ fn favorite_menu(app: &mut App, resp: &egui::Response, i: usize, file: Option<Pa
             app.cmds.push(Cmd::Properties(vec![path.clone()]));
         }
     });
+}
+
+/// Pinned folders are reordered by dragging them (navigation pane rows and
+/// Home cards): a line shows where the folder will go. `horizontal`: cards
+/// laid out in a grid (before / after = left / right half).
+pub fn pin_reorder(app: &mut App, ui: &Ui, resp: &egui::Response, i: usize, name: &str, horizontal: bool) {
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        egui::DragAndDrop::set_payload(ui.ctx(), PinDrag { index: i, name: name.to_string() });
+    }
+    let Some(drag) = egui::DragAndDrop::payload::<PinDrag>(ui.ctx()) else { return };
+    if !resp.contains_pointer() {
+        return;
+    }
+    let Some(pos) = ui.ctx().pointer_latest_pos() else { return };
+    let r = resp.rect;
+    let after = if horizontal { pos.x > r.center().x } else { pos.y > r.center().y };
+    let to = if after { i + 1 } else { i };
+    let moves = to != drag.index && to != drag.index + 1;
+    if moves {
+        let p = app.pal;
+        let stroke = egui::Stroke::new(3.0, p.primary);
+        if horizontal {
+            let x = if after { r.max.x + 5.0 } else { r.min.x - 5.0 };
+            ui.painter().vline(x, r.y_range(), stroke);
+        } else {
+            let y = if after { r.max.y } else { r.min.y };
+            ui.painter().hline(r.x_range().shrink(10.0), y, stroke);
+        }
+    }
+    if resp.dnd_release_payload::<PinDrag>().is_some() && moves {
+        app.cmds.push(Cmd::MovePin { from: drag.index, to });
+    }
 }

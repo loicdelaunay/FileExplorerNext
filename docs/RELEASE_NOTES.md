@@ -1,6 +1,10 @@
-**File Explorer Next 0.8.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.8.1** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
 
 Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.8.1
+
+- **Réorganiser les dossiers épinglés par glisser-déposer** : dans le volet de navigation comme dans les cartes *Accès rapide* de l'Accueil, faire glisser un dossier épinglé ; une ligne indique où il va se placer. L'ordre est enregistré. Déposer des fichiers sur un dossier épinglé les y copie / déplace toujours comme avant.
 
 ## Nouveautés de la 0.8.0
 

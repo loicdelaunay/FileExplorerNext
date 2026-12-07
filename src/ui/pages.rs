@@ -29,10 +29,12 @@ fn section_header(ui: &mut Ui, text: &str, open: &mut bool) {
     }
 }
 
-fn folder_card(app: &mut App, ui: &mut Ui, rect: Rect, path: &PathBuf, subtitle: &str, pinned: bool) {
+/// `pin_index`: Quick access card (drag to reorder the pinned folders).
+fn folder_card(app: &mut App, ui: &mut Ui, rect: Rect, path: &PathBuf, subtitle: &str, pinned: bool, pin_index: Option<usize>) {
     let p = app.pal;
     let id = Id::unique(("card", path));
-    let resp = ui.interact(rect, id, Sense::click());
+    let sense = if pin_index.is_some() { Sense::click_and_drag() } else { Sense::click() };
+    let resp = ui.interact(rect, id, sense);
     let drag = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx());
     let drop = drag && resp.contains_pointer();
     let painter = ui.painter();
@@ -63,7 +65,12 @@ fn folder_card(app: &mut App, ui: &mut Ui, rect: Rect, path: &PathBuf, subtitle:
     if resp.middle_clicked() {
         app.cmds.push(Cmd::OpenInNewTab(path.clone()));
     }
-    if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
+    if let Some(i) = pin_index {
+        let name = crate::fs::known::display_name_for(path).unwrap_or_else(|| util::file_name_of(path));
+        crate::ui::navpane::pin_reorder(app, ui, &resp, i, &name, true);
+    }
+    let files_dropped = if drag { resp.dnd_release_payload::<DragPayload>() } else { None };
+    if let Some(payload) = files_dropped {
         let copy = ui.input(|i| i.modifiers.command) || !crate::ui::content::same_volume(&payload.paths, path);
         app.cmds.push(Cmd::Drop {
             paths: payload.paths.clone(),
@@ -135,7 +142,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
                 let path = &pins[i];
                 let sub = path.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
                 let sub = if crate::fs::known::kind_of(path).is_some() { t("Pinned").to_string() } else { sub };
-                folder_card(app, ui, rect, path, &sub, true);
+                folder_card(app, ui, rect, path, &sub, true, Some(i));
             });
             ui.add_space(14.0);
         }
@@ -228,7 +235,7 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
             let known: Vec<PathBuf> = crate::fs::known::known_folders().iter().map(|k| k.path.clone()).collect();
             card_grid(ui, known.len(), 230.0, 64.0, |ui, i, rect| {
                 let pinned = app.pins.iter().any(|x| util::paths_equal(x, &known[i]));
-                folder_card(app, ui, rect, &known[i], t("System Folder"), pinned);
+                folder_card(app, ui, rect, &known[i], t("System Folder"), pinned, None);
             });
             ui.add_space(14.0);
         }
