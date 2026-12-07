@@ -21,11 +21,19 @@ pub const ATTR_ENCRYPTED: u32 = 128;
 static SHOW_DRIVE_LETTERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static SHOW_PROTECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+static FOLDERS_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// Display options read from places that have no access to the settings.
-pub fn set_display_flags(drive_letters: bool, protected_os: bool) {
+pub fn set_display_flags(drive_letters: bool, protected_os: bool, folders_first: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     SHOW_DRIVE_LETTERS.store(drive_letters, Relaxed);
     SHOW_PROTECTED.store(protected_os, Relaxed);
+    FOLDERS_FIRST.store(folders_first, Relaxed);
+}
+
+/// Sorting keeps folders before files (Explorer); off: mixed by the sort key.
+pub fn folders_first() -> bool {
+    FOLDERS_FIRST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn show_protected_os() -> bool {

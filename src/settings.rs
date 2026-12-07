@@ -148,6 +148,10 @@ pub struct Settings {
     pub search_whole_pc: bool,
     /// Folder icons show previews of the pictures they contain.
     pub folder_previews: bool,
+    /// Sort folders before files (Explorer); false mixes them by the sort key.
+    pub folders_first: bool,
+    /// PDF preview quality: 0 fast, 1 normal, 2 high, 3 maximum.
+    pub pdf_quality: u8,
     /// Text rendering ("antialiasing"); System = Windows settings (ClearType).
     pub text_rendering: crate::ui::textrender::TextRendering,
     // --- Compression (right-click > Compress) ---
@@ -244,6 +248,8 @@ impl Default for Settings {
             search_content: false,
             search_whole_pc: false,
             folder_previews: true,
+            folders_first: true,
+            pdf_quality: 1,
             copy_engine: CopyEngine::Builtin,
             copy_verify: false,
             copy_skip_errors: true,
@@ -336,6 +342,8 @@ impl Settings {
                 self.typing_selects = d.typing_selects;
                 self.default_view = d.default_view;
                 self.folder_previews = d.folder_previews;
+                self.folders_first = d.folders_first;
+                self.pdf_quality = d.pdf_quality;
             }
             OptCat::Navigation => {
                 self.nav_pane = d.nav_pane;
@@ -374,6 +382,17 @@ impl Settings {
                 self.update_prereleases = d.update_prereleases;
                 self.update_skipped = d.update_skipped;
             }
+        }
+    }
+
+    /// PDF preview rendering: oversampling of the displayed size and
+    /// maximum pixel count of a rendered page.
+    pub fn pdf_render_params(&self) -> (f32, u64) {
+        match self.pdf_quality {
+            0 => (0.75, 4_000_000),
+            2 => (1.5, 24_000_000),
+            3 => (2.0, 40_000_000),
+            _ => (1.0, 12_000_000),
         }
     }
 

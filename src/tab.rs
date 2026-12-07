@@ -221,19 +221,22 @@ impl Tab {
         } else {
             None
         };
+        let folders_first = crate::model::folders_first();
+        let folder_key = crate::i18n::t("File folder").to_lowercase();
         let cmp = |a: &u32, b: &u32| -> Ordering {
             let ea = &entries[*a as usize];
             let eb = &entries[*b as usize];
-            let o = eb.is_dir.cmp(&ea.is_dir).then_with(|| match col {
+            let group = if folders_first { eb.is_dir.cmp(&ea.is_dir) } else { Ordering::Equal };
+            let o = group.then_with(|| match col {
                 SortColumn::Name => Ordering::Equal,
                 SortColumn::Modified => ea.modified.cmp(&eb.modified),
                 SortColumn::Created => ea.created.cmp(&eb.created),
                 SortColumn::Size => ea.size.cmp(&eb.size),
                 SortColumn::Type => match &type_keys {
                     Some(m) => {
-                        let ka = m.get(&*ea.ext).map(String::as_str).unwrap_or("");
-                        let kb = m.get(&*eb.ext).map(String::as_str).unwrap_or("");
-                        ka.cmp(kb)
+                        // Folders mixed with files: sorted by their type name too.
+                        let key = |e: &FileEntry| if e.is_dir { folder_key.as_str() } else { m.get(&*e.ext).map(String::as_str).unwrap_or("") };
+                        key(ea).cmp(key(eb))
                     }
                     None => Ordering::Equal,
                 },

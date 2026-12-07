@@ -219,6 +219,118 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 });
             }
+            Dialog::UnsavedEdit { doc, quit } => {
+                ui.set_width(440.0);
+                title(ui, Some(icons::ICON_EDIT_DOCUMENT), t("Save changes?"));
+                ui.label(
+                    egui::RichText::new(format!("\"{}\" {}", doc.name(), t("was modified in the preview pane.")))
+                        .color(p.on_surface_variant),
+                );
+                buttons_right(ui, |ui| {
+                    if widgets::filled_button(ui, t("Save")).clicked() {
+                        let mut d = (**doc).clone();
+                        // The user asked for their version: written even if the
+                        // file changed on disk meanwhile.
+                        match crate::textedit::save(&mut d, true) {
+                            Ok(note) => {
+                                if let Some(n) = note {
+                                    app.toast(n);
+                                }
+                                keep = false;
+                                if *quit {
+                                    app.quitting = true;
+                                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                            }
+                            Err(e) => {
+                                let msg = match e {
+                                    crate::textedit::SaveError::Io(m) => m,
+                                    crate::textedit::SaveError::Changed => String::new(),
+                                };
+                                next = Some(Dialog::Error { title: t("Save").to_string(), message: msg });
+                                // Keep the text: back in the editor.
+                                app.editor = Some(d);
+                                keep = false;
+                            }
+                        }
+                    }
+                    if widgets::outlined_button(ui, t("Don't save")).clicked() {
+                        keep = false;
+                        if *quit {
+                            app.quitting = true;
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    if widgets::text_button(ui, None, t("Cancel"), false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        // Back to the edited file.
+                        app.editor = Some((**doc).clone());
+                        if !*quit && app.tab_mut().select_paths(std::slice::from_ref(&doc.path)) {
+                            app.update_preview();
+                        }
+                        keep = false;
+                    }
+                });
+            }
+            Dialog::EditConflict => {
+                ui.set_width(440.0);
+                title(ui, Some(icons::ICON_WARNING), t("File changed on disk"));
+                let name = app.editor.as_ref().map(|d| d.name()).unwrap_or_default();
+                ui.label(
+                    egui::RichText::new(format!("\"{name}\" {}", t("was modified by another program since it was opened. Replace it with your version?")))
+                        .color(p.on_surface_variant),
+                );
+                buttons_right(ui, |ui| {
+                    if widgets::filled_button(ui, t("Replace")).clicked() {
+                        crate::ui::sidepane::save_editor(app, true);
+                        keep = false;
+                    }
+                    if widgets::outlined_button(ui, t("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        keep = false;
+                    }
+                });
+            }
+            Dialog::ConfirmParallelCopy(id) => {
+                ui.set_width(460.0);
+                let op = crate::fs::ops::active().into_iter().find(|o| {
+                    let s = o.lock();
+                    s.id == *id && !s.finished && !s.cancel.load(std::sync::atomic::Ordering::Relaxed)
+                });
+                match op {
+                    None => keep = false,
+                    Some(op) => {
+                        title(ui, Some(icons::ICON_SPEED), t("Copy in multi-thread?"));
+                        ui.label(
+                            egui::RichText::new(t("The files not copied yet will be copied several at a time, for this copy only (the option in Options > Copy does not change)."))
+                                .color(p.on_surface_variant),
+                        );
+                        ui.add_space(6.0);
+                        let tid = Id::unique(("parallel-threads", *id));
+                        let max = (crate::ui::compressdlg::cores() * 2).clamp(8, 64);
+                        let mut n: usize = ui.ctx().data(|d| d.get_temp(tid)).unwrap_or(app.s.copy_parallel_threads.clamp(2, max));
+                        ui.horizontal(|ui| {
+                            ui.label(t("Files copied at the same time"));
+                            ui.spacing_mut().slider_width = 160.0;
+                            ui.add(egui::Slider::new(&mut n, 2..=max));
+                        });
+                        ui.ctx().data_mut(|d| d.insert_temp(tid, n));
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(t("Faster with many small files, SSDs and network drives. On a single hard disk (HDD), one file at a time is often faster. Moves stay sequential."))
+                                .font(theme::body(12.0))
+                                .color(p.on_surface_variant),
+                        );
+                        buttons_right(ui, |ui| {
+                            if widgets::filled_button(ui, t("Copy in multi-thread")).clicked() {
+                                crate::fs::ops::switch_to_parallel(&op, n);
+                                keep = false;
+                            }
+                            if widgets::outlined_button(ui, t("Continue the copy")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                keep = false;
+                            }
+                        });
+                    }
+                }
+            }
             Dialog::ConfirmCopyZip(id) => {
                 ui.set_width(480.0);
                 let op = crate::fs::ops::active().into_iter().find(|o| {
@@ -724,7 +836,7 @@ pub fn progress(app: &mut App, ctx: &egui::Context) {
                         files: if detailed { s.files.iter().rev().take(300).cloned().collect() } else { Vec::new() },
                         failed: s.failed.clone(),
                         dest_external: s.dest_external,
-                        parallel: s.parallel,
+                        parallel: s.parallel.max(s.want_parallel),
                         active: s.active,
                     }
                 };
@@ -933,18 +1045,36 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
 
                 // Many files to a USB / network destination: one ZIP is much faster.
                 let remaining = if v.speed > 0.0 { v.total_b.saturating_sub(v.done_b) as f64 / v.speed } else { 0.0 };
-                if v.kind == OpKind::Copy && v.dest_external && v.total_items > 1000 && remaining > 120.0 && v.elapsed.as_secs() >= 3 {
+                let offer_zip = v.kind == OpKind::Copy && v.dest_external && v.total_items > 1000 && remaining > 120.0 && v.elapsed.as_secs() >= 3;
+                // Slow copy: copying several files at once is often faster.
+                let offer_mt = v.kind == OpKind::Copy
+                    && v.parallel <= 1
+                    && remaining > 180.0
+                    && v.elapsed.as_secs() >= 5
+                    && v.total_items.saturating_sub(v.done_items) >= 2;
+                if offer_zip || offer_mt {
                     ui.add_space(6.0);
+                    let hint = if offer_zip { t("Many small files to a slow device:") } else { t("Slow copy:") };
                     ui.horizontal(|ui| {
-                        let g = widgets::elided(ui, t("Many small files to a slow device:"), theme::body(11.5), p.on_surface_variant, ui.available_width() - 150.0, 2);
+                        let btn_w = if offer_zip && offer_mt { 290.0 } else { 150.0 };
+                        let g = widgets::elided(ui, hint, theme::body(11.5), p.on_surface_variant, (ui.available_width() - btn_w).max(60.0), 2);
                         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                         ui.painter().galley(r.min, g, p.on_surface_variant);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::pill_button(ui, Some(icons::ICON_FOLDER_ZIP), t("Copy as ZIP"), false, true, widgets::Variant::Tonal)
-                                .on_hover_text(t("Stops this copy, removes what it already copied, and writes everything as a single ZIP file to the destination: much faster for thousands of small files."))
-                                .clicked()
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if offer_zip
+                                && widgets::pill_button(ui, Some(icons::ICON_FOLDER_ZIP), t("Copy as ZIP"), false, true, widgets::Variant::Tonal)
+                                    .on_hover_text(t("Stops this copy, removes what it already copied, and writes everything as a single ZIP file to the destination: much faster for thousands of small files."))
+                                    .clicked()
                             {
                                 app.dialog = Some(Dialog::ConfirmCopyZip(v.id));
+                            }
+                            if offer_mt
+                                && widgets::pill_button(ui, Some(icons::ICON_SPEED), t("Multi-thread"), false, true, widgets::Variant::Tonal)
+                                    .on_hover_text(t("Copies the remaining files several at a time (this copy only)."))
+                                    .clicked()
+                            {
+                                app.dialog = Some(Dialog::ConfirmParallelCopy(v.id));
                             }
                         });
                     });

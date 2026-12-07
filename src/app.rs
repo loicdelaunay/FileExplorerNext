@@ -36,6 +36,19 @@ pub struct PreviewState {
     pub unsupported: bool,
     /// Multi-page documents (PDF): (page shown, page count), 0-based.
     pub page: Option<(usize, usize)>,
+    /// Document zoom relative to "fit" (<= 1 = fit).
+    pub zoom: f32,
+    /// Resolution of the last render request (documents).
+    pub res: Option<crate::preview::DocRes>,
+    /// A sharper render for the new zoom is on its way (keep showing the
+    /// current page meanwhile).
+    pub rerender: bool,
+    /// When the needed resolution last changed (renders are debounced).
+    pub res_changed: Option<Instant>,
+    /// Zoomed page: scroll offset, page rect and scroll to apply.
+    pub offset: egui::Vec2,
+    pub page_rect: Option<egui::Rect>,
+    pub pan_to: Option<egui::Vec2>,
 }
 
 #[derive(Default)]
@@ -72,8 +85,15 @@ pub enum Dialog {
     Compress,
     /// A copy was cancelled: delete the items already copied?
     CancelledCopy(Vec<PathBuf>),
+    /// Text edited in the preview pane has unsaved changes (another file was
+    /// selected, or the app is quitting).
+    UnsavedEdit { doc: Box<crate::textedit::Doc>, quit: bool },
+    /// The edited file changed on disk since it was opened: overwrite it?
+    EditConflict,
     /// Confirm "Copy as ZIP" for a running copy (operation id).
     ConfirmCopyZip(u64),
+    /// Confirm "Copy in multi-thread" for a running copy (operation id).
+    ConfirmParallelCopy(u64),
     /// Transfers interrupted by a previous exit (built-in copy engine).
     ResumeJobs(Vec<db::Job>),
     /// New version from the GitHub releases (state lives in `updater`).
@@ -196,6 +216,10 @@ pub struct App {
     pub conflict: Option<ConflictUi>,
     pub toasts: Vec<(String, Instant)>,
     pub preview: PreviewState,
+    /// Resolution for document previews (from the pane size), for new requests.
+    pub preview_res: crate::preview::DocRes,
+    /// Text file being edited in the preview pane.
+    pub editor: Option<crate::textedit::Doc>,
     dirty_dirs: HashMap<PathBuf, Instant>,
     settings_dirty: Option<Instant>,
     pub kb_focus_visible: bool,
@@ -233,7 +257,7 @@ impl App {
         crate::events::set_context(ctx.clone());
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let s = Settings::load();
-        crate::model::set_display_flags(s.show_drive_letters, s.show_protected_os);
+        crate::model::set_display_flags(s.show_drive_letters, s.show_protected_os, s.folders_first);
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
         crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
@@ -265,6 +289,8 @@ impl App {
             conflict: None,
             toasts: Vec::new(),
             preview: PreviewState::default(),
+            preview_res: crate::preview::DocRes::default(),
+            editor: None,
             dirty_dirs: HashMap::new(),
             settings_dirty: None,
             kb_focus_visible: false,
@@ -439,7 +465,7 @@ impl App {
     /// dialog (`old` is the previous value).
     pub fn settings_changed(&mut self, old: &Settings) {
         let s = self.s.clone();
-        crate::model::set_display_flags(s.show_drive_letters, s.show_protected_os);
+        crate::model::set_display_flags(s.show_drive_letters, s.show_protected_os, s.folders_first);
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
         if s.theme != old.theme || s.accent != old.accent || s.ui_scale != old.ui_scale {
@@ -908,23 +934,42 @@ impl App {
         if path == self.preview.path {
             return;
         }
+        self.leave_editor(path.as_deref());
         self.preview = PreviewState::default();
         if let Some(e) = sel.filter(|e| !e.is_dir && (self.s.preview_handlers || self.s.details_pane)) {
             self.preview.path = Some(e.path.clone());
             self.preview.loading = true;
+            self.preview.res = Some(self.preview_res);
             self.preview.req =
-                crate::preview::request(e.path.clone(), e.ext.to_string(), e.size, e.is_offline(), 0);
+                crate::preview::request(e.path.clone(), e.ext.to_string(), e.size, e.is_offline(), 0, self.preview_res);
+        }
+    }
+
+    /// Another file is previewed: the editor closes, asking first when its
+    /// text has unsaved changes.
+    fn leave_editor(&mut self, next: Option<&std::path::Path>) {
+        let Some(doc) = self.editor.take_if(|d| Some(d.path.as_path()) != next) else { return };
+        if doc.dirty() {
+            self.dialog = Some(Dialog::UnsavedEdit { doc: Box::new(doc), quit: false });
         }
     }
 
     /// Shows another page of the previewed document (PDF).
     pub fn preview_page(&mut self, page: usize) {
+        self.preview_render(page, self.preview.res.unwrap_or(self.preview_res), false);
+    }
+
+    /// Renders the previewed document again (another page, or a resolution
+    /// for the new zoom when `sharper`).
+    pub fn preview_render(&mut self, page: usize, res: crate::preview::DocRes, sharper: bool) {
         let Some(e) = self.tab().single_selected().cloned() else { return };
         if self.preview.path.as_ref() != Some(&e.path) {
             return;
         }
         self.preview.loading = true;
-        self.preview.req = crate::preview::request(e.path.clone(), e.ext.to_string(), e.size, e.is_offline(), page);
+        self.preview.rerender = sharper;
+        self.preview.res = Some(res);
+        self.preview.req = crate::preview::request(e.path.clone(), e.ext.to_string(), e.size, e.is_offline(), page, res);
     }
 
     // -----------------------------------------------------------------------
@@ -1126,6 +1171,7 @@ impl App {
                 AppEvent::Preview(r) => {
                     if Some(&r.path) == self.preview.path.as_ref() && r.req == self.preview.req {
                         self.preview.loading = false;
+                        self.preview.rerender = false;
                         match r.data {
                             crate::preview::PreviewData::Image { w, h, rgba, orig, page } => {
                                 self.preview.page = page;

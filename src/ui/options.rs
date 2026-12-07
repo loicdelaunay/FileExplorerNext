@@ -352,6 +352,7 @@ fn view(app: &mut App, ui: &mut Ui) {
                 });
         });
     });
+    switch(ui, t("Sort files and folders together (folders are not grouped first)"), &mut s.folders_first, true);
     group(ui, t("Files and folders"));
     switch(ui, t("Show hidden files, folders and drives"), &mut s.show_hidden, false);
     switch(ui, t("Hide protected operating system files"), &mut s.show_protected_os, true);
@@ -369,6 +370,12 @@ fn view(app: &mut App, ui: &mut Ui) {
     switch(ui, t("Hide empty drives"), &mut s.hide_empty_drives, false);
     switch(ui, t("Show pop-up description for folder and desktop items"), &mut s.show_tooltips, false);
     switch(ui, t("Show preview handlers in preview pane"), &mut s.preview_handlers, false);
+    segmented(
+        ui,
+        t("PDF preview quality"),
+        &mut s.pdf_quality,
+        &[(0, t("Fast")), (1, t("Normal")), (2, t("High")), (3, t("Maximum"))],
+    );
     switch(ui, t("Show status bar"), &mut s.show_status_bar, false);
     switch(ui, t("Show encrypted or compressed NTFS files in color"), &mut s.color_compressed, false);
     group(ui, t("When typing into list view"));

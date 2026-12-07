@@ -22,6 +22,7 @@ mod preview;
 mod search;
 mod settings;
 mod tab;
+mod textedit;
 mod compress;
 mod deepsearch;
 mod pdf;
@@ -96,7 +97,15 @@ impl eframe::App for Shell {
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             app.save_settings();
-            if app.s.keep_running && !app.quitting && instance::is_server() {
+            let background = app.s.keep_running && !app.quitting && instance::is_server();
+            if !background && app.editor.as_ref().is_some_and(|d| d.dirty()) {
+                // Text edited in the preview pane: ask before quitting.
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if let Some(doc) = app.editor.take() {
+                    app.dialog = Some(app::Dialog::UnsavedEdit { doc: Box::new(doc), quit: true });
+                }
+                app.quitting = false;
+            } else if background {
                 // Stay in the background: the next launch is instant.
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 app.hide_window(&ctx);

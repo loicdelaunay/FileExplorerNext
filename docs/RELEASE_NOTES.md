@@ -1,6 +1,16 @@
-**File Explorer Next 0.7.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.8.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
 
 Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.8.0
+
+- **Modifier les fichiers texte dans le volet de visualisation** (Alt+P) : bouton *Modifier* sur l'aperçu des fichiers texte et code (txt, md, json, xml, ini, log, csv, sources…, jusqu'à 4 Mo), *Enregistrer* ou Ctrl+S. L'encodage (UTF-8 avec ou sans BOM, UTF-16, ANSI) et les fins de ligne Windows (CRLF) ou Unix (LF) sont conservés ; le fichier est réécrit sur place (attributs et date de création inchangés). Modifications non enregistrées : confirmation en sélectionnant un autre fichier ou en quittant (*Enregistrer*, *Ne pas enregistrer*, *Annuler*) ; si un autre programme a modifié le fichier entre-temps, l'application demande avant de le remplacer.
+- **Zoom dans l'aperçu des PDF** : boutons zoom avant / arrière / *Ajuster au volet*, Ctrl + molette autour du pointeur, double-clic (ajusté ↔ 200 %), jusqu'à 800 % ; la page zoomée se déplace en la faisant glisser et est **recalculée nette** à chaque niveau de zoom.
+- **Qualité de l'aperçu des PDF** (Options → Affichage) : Rapide, Normal (par défaut), Haute, Maximum — résolution du rendu des pages (plus net, plus de mémoire).
+- **Trier fichiers et dossiers ensemble** (Options → Affichage) : les dossiers ne sont plus regroupés en premier, tout est trié par nom, date, taille ou type côte à côte.
+- **Copie lente → « Multithread »** : quand une copie a encore plus de 3 minutes à faire, la carte propose de copier les fichiers restants plusieurs à la fois, pour cette copie uniquement (confirmation avec le nombre de fichiers simultanés), sans redémarrer la copie.
+- **Correction du glisser-déposer** : déposer une sélection sur un dossier de la liste (par exemple tout sélectionner, désélectionner un dossier puis glisser le reste dedans) ne faisait rien ; le dossier sous le pointeur reçoit maintenant les éléments.
+- L'aperçu des fichiers texte affiche correctement les fichiers ANSI et UTF-16.
 
 ## Nouveautés de la 0.7.0
 

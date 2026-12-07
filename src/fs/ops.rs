@@ -91,6 +91,9 @@ pub struct OpState {
     /// being copied right now.
     pub parallel: usize,
     pub active: usize,
+    /// "Copy in multi-thread" asked from the progress card: the rest of this
+    /// copy goes parallel with this many threads.
+    pub want_parallel: usize,
     /// Start of the current pause (shared by parallel workers).
     pub pause_since: Option<Instant>,
 }
@@ -229,6 +232,7 @@ fn new_state(kind: OpKind, title: String, count: usize, job: Option<i64>) -> OpH
         made: Vec::new(),
         parallel: 0,
         active: 0,
+        want_parallel: 0,
         pause_since: None,
     }))
 }
@@ -371,6 +375,12 @@ fn after_cancel(st: &OpHandle) {
 }
 
 /// Starts "Copy as ZIP" for a running copy.
+/// "Copy in multi-thread" for a running copy: the files not copied yet are
+/// copied `threads` at a time (this copy only).
+pub fn switch_to_parallel(op: &OpHandle, threads: usize) {
+    op.lock().want_parallel = threads.max(2);
+}
+
 pub fn switch_to_zip(op: &OpHandle) {
     let mut s = op.lock();
     s.switch_zip = true;
@@ -517,6 +527,8 @@ struct Ctx<'a> {
     /// resolved), then copied by `parallel` threads.
     parallel: usize,
     jobs: Vec<(PathBuf, PathBuf, u64)>,
+    /// Copies (not moves) can switch to parallel while running.
+    can_parallel: bool,
 }
 
 impl Ctx<'_> {
@@ -536,6 +548,19 @@ impl Ctx<'_> {
             skip,
             parallel: 1,
             jobs: Vec::new(),
+            can_parallel: false,
+        }
+    }
+
+    /// Switches the rest of the copy to parallel when asked from the card.
+    fn poll_parallel(&mut self) {
+        if !self.can_parallel || self.is_parallel() {
+            return;
+        }
+        let mut s = self.st.lock();
+        if s.want_parallel > 1 {
+            self.parallel = s.want_parallel;
+            s.parallel = s.want_parallel;
         }
     }
 
@@ -705,6 +730,7 @@ fn transfer_with(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool,
     ctx.opts = opts;
     // Parallel copy (option): not for moves, whose sources are deleted one
     // item at a time once fully copied.
+    ctx.can_parallel = !is_move;
     if !is_move && ctx.opts.parallel > 1 {
         ctx.parallel = ctx.opts.parallel;
         st.lock().parallel = ctx.parallel;
@@ -840,6 +866,7 @@ pub fn resumable_jobs() -> Vec<crate::db::Job> {
 
 fn copy_item(src: &Path, dst: &Path, ctx: &mut Ctx) -> std::io::Result<()> {
     ctx.wait_if_paused();
+    ctx.poll_parallel();
     if ctx.cancelled() {
         return Ok(());
     }
@@ -1395,6 +1422,40 @@ mod tests {
         assert_eq!(s.active, 0);
         assert_eq!(s.done_bytes, expected.iter().map(|(_, c)| c.len() as u64).sum::<u64>());
         drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn switch_to_parallel_while_copying() {
+        let d = tmpdir("switchpar");
+        let src = d.join("many");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        for i in 0..40 {
+            let dir = if i % 2 == 0 { src.clone() } else { src.join("sub") };
+            std::fs::write(dir.join(format!("f{i:02}.bin")), data(1000 + i)).unwrap();
+        }
+        let dest = d.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let st = new_state(OpKind::Copy, String::new(), 1, None);
+        // Asked from the card before the walk reaches the files.
+        switch_to_parallel(&st, 3);
+        let _ = transfer_with(vec![src.clone()], dest.clone(), false, false, &st, CopyOptions::default());
+        for i in 0..40 {
+            let sub = if i % 2 == 0 { "many" } else { "many/sub" };
+            assert_eq!(std::fs::read(dest.join(sub).join(format!("f{i:02}.bin"))).unwrap(), data(1000 + i));
+        }
+        let s = st.lock();
+        assert_eq!(s.parallel, 3);
+        assert!(s.failed.is_empty());
+        drop(s);
+        // Moves stay sequential.
+        let st = new_state(OpKind::Move, String::new(), 1, None);
+        switch_to_parallel(&st, 3);
+        let moved = d.join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let _ = transfer_with(vec![dest.join("many")], moved.clone(), true, false, &st, CopyOptions::default());
+        assert_eq!(st.lock().parallel, 0);
+        assert!(moved.join("many/sub/f39.bin").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

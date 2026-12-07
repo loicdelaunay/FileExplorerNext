@@ -20,6 +20,11 @@ pub struct RenderedPage {
 
 /// Renders `page` (0-based, clamped) so that its longest side is `max_px`.
 pub fn render_page(path: &Path, page: usize, max_px: u32) -> Option<RenderedPage> {
+    render_page_capped(path, page, max_px, u64::MAX)
+}
+
+/// Same, with at most `max_pixels` pixels (zoomed previews of large pages).
+pub fn render_page_capped(path: &Path, page: usize, max_px: u32, max_pixels: u64) -> Option<RenderedPage> {
     let len = std::fs::metadata(path).ok()?.len();
     if len == 0 || len > MAX_FILE {
         return None;
@@ -27,10 +32,10 @@ pub fn render_page(path: &Path, page: usize, max_px: u32) -> Option<RenderedPage
     let data = std::fs::read(path).ok()?;
     // Isolate the renderer: a panic on a malformed file must not take the
     // app down (release builds unwind).
-    std::panic::catch_unwind(move || render_bytes(data, page, max_px)).ok().flatten()
+    std::panic::catch_unwind(move || render_bytes(data, page, max_px, max_pixels)).ok().flatten()
 }
 
-fn render_bytes(data: Vec<u8>, page: usize, max_px: u32) -> Option<RenderedPage> {
+fn render_bytes(data: Vec<u8>, page: usize, max_px: u32, max_pixels: u64) -> Option<RenderedPage> {
     use hayro::hayro_interpret::InterpreterSettings;
     use hayro::hayro_syntax::Pdf;
     use hayro::vello_cpu::color::palette::css::WHITE;
@@ -48,7 +53,11 @@ fn render_bytes(data: Vec<u8>, page: usize, max_px: u32) -> Option<RenderedPage>
     if !(w > 0.0 && h > 0.0) {
         return None;
     }
-    let scale = (max_px as f32 / w.max(h)).min(8.0);
+    let mut scale = (max_px as f32 / w.max(h)).min(16.0);
+    let area = (w * scale) as f64 * (h * scale) as f64;
+    if area > max_pixels as f64 {
+        scale *= (max_pixels as f64 / area).sqrt() as f32;
+    }
     let settings = PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE };
     let cache = RenderCache::new();
     let pixmap = render(p, &cache, &InterpreterSettings::default(), &RenderSettings::default(), &settings);
