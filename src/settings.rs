@@ -119,6 +119,9 @@ pub struct Settings {
     pub restore_tabs: bool,
     pub favorites: Vec<Favorite>,
     pub fav_bar: bool,
+    /// Closing the window keeps the app running in the background (instant
+    /// reopening, warm caches).
+    pub keep_running: bool,
     // --- Windows Explorer folder options ---
     pub start_page: StartPage,
     pub open_folders_new_window: bool,
@@ -207,6 +210,7 @@ impl Default for Settings {
             restore_tabs: true,
             favorites: Vec::new(),
             fav_bar: true,
+            keep_running: true,
             start_page: StartPage::Home,
             open_folders_new_window: false,
             show_recent: true,
@@ -305,6 +309,7 @@ impl Settings {
                 self.open_folders_new_window = d.open_folders_new_window;
                 self.show_recent = d.show_recent;
                 self.restore_tabs = d.restore_tabs;
+                self.keep_running = d.keep_running;
                 self.confirm_delete = d.confirm_delete;
             }
             OptCat::View => {

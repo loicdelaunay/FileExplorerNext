@@ -161,6 +161,12 @@ pub fn more_menu(app: &mut App, ui: &mut Ui) {
     if menu_item(ui, Some(icons::ICON_HELP), t("Keyboard shortcuts"), None, true).clicked() {
         app.dialog = Some(crate::app::Dialog::Shortcuts);
     }
+    if menu_item(ui, Some(icons::ICON_POWER_SETTINGS_NEW), t("Quit"), None, true)
+        .on_hover_text(t("Closes File Explorer Next completely (it does not stay in the background)"))
+        .clicked()
+    {
+        app.cmds.push(Cmd::Quit);
+    }
 }
 
 /// Windows 11 style quick action row at the top of item context menus.

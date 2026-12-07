@@ -230,6 +230,24 @@ fn general(app: &mut App, ui: &mut Ui) {
     let s = &mut app.s;
     group(ui, t("Startup"));
     switch(ui, t("Restore previous tabs at startup"), &mut s.restore_tabs, false);
+    switch(ui, t("Keep running in the background when closed (instant opening)"), &mut s.keep_running, false);
+    // Launch at startup: the system's own setting is the source of truth.
+    let id = Id::unique("startup-state");
+    let now = ui.input(|i| i.time);
+    let cached: Option<(f64, bool)> = ui.ctx().data(|d| d.get_temp(id));
+    let mut at_startup = match cached {
+        Some((at, v)) if now - at < 1.0 => v,
+        _ => {
+            let v = crate::platform::launch_at_startup_exe().is_some();
+            ui.ctx().data_mut(|d| d.insert_temp(id, (now, v)));
+            v
+        }
+    };
+    if widgets::switch_row(ui, t("Launch at startup (in the background)"), &mut at_startup) {
+        app.cmds.push(Cmd::LaunchAtStartup(at_startup));
+        ui.ctx().data_mut(|d| d.remove::<(f64, bool)>(id));
+    }
+    let s = &mut app.s;
     group(ui, t("Delete"));
     switch(ui, t("Display delete confirmation dialog"), &mut s.confirm_delete, false);
     group(ui, t("Quick access"));

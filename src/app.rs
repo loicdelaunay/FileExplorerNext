@@ -162,6 +162,10 @@ pub enum Cmd {
     /// Search every sub-folder of the current location (and file contents).
     DeepSearch { query: String, content: bool, pc: bool },
     StopSearch,
+    /// Exit for real (not just hide in the background).
+    Quit,
+    /// Start with Windows (in the background) or not.
+    LaunchAtStartup(bool),
     /// Make this app the default file manager (`set`) or restore Explorer;
     /// `machine`: for every user (administrator, UAC prompt).
     DefaultFileManager { set: bool, machine: bool },
@@ -209,6 +213,10 @@ pub struct App {
     pub compress_ui: Option<crate::ui::compressdlg::CompressUi>,
     /// Fonts must be reinstalled (text rendering option changed).
     pub fonts_dirty: bool,
+    /// Window hidden: the app keeps running in the background.
+    pub hidden: bool,
+    /// Really exit on close (Quit, update restart).
+    pub quitting: bool,
 }
 
 static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
@@ -219,7 +227,7 @@ fn next_req() -> u64 {
 static NEXT_PROPS: AtomicU64 = AtomicU64::new(1);
 
 impl App {
-    pub fn new(ctx: &egui::Context, start: Option<PathBuf>) -> App {
+    pub fn new(ctx: &egui::Context, start: Option<PathBuf>, hidden: bool) -> App {
         crate::events::set_context(ctx.clone());
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let s = Settings::load();
@@ -272,6 +280,8 @@ impl App {
             restarting: false,
             compress_ui: None,
             fonts_dirty: false,
+            hidden,
+            quitting: false,
         };
         app.apply_theme(ctx);
 
@@ -311,6 +321,12 @@ impl App {
         app.recent = db::get_recent(40);
         app.thumb_count = db::thumb_count();
         crate::updater::cleanup();
+        // Launch at startup: follow the exe if it moved.
+        if let (Some(reg), Ok(exe)) = (crate::platform::launch_at_startup_exe(), std::env::current_exe()) {
+            if !util::paths_equal(&reg, &exe) {
+                let _ = crate::platform::set_launch_at_startup(Some(&exe));
+            }
+        }
         // Default file manager: follow the exe if it moved.
         // (Per user only: the machine-wide registration needs elevation.)
         if let (Some((reg, crate::platform::DefaultScope::User)), Ok(exe)) =
@@ -350,6 +366,59 @@ impl App {
             .filter(|d| !self.s.hide_empty_drives || d.total > 0 || d.kind == crate::model::DriveKind::Fixed)
             .cloned()
             .collect()
+    }
+
+    /// Hides the window; the process stays resident (instant reopening).
+    pub fn hide_window(&mut self, ctx: &egui::Context) {
+        self.hidden = true;
+        self.palette = None;
+        if !crate::platform::hide_main_window() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+
+    /// Another launch handed over its command line: show the window (warm)
+    /// and open what was asked, like a new Explorer window.
+    fn activate(&mut self, ctx: &egui::Context, args: Vec<String>) {
+        let was_hidden = std::mem::replace(&mut self.hidden, false);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        let os: Vec<std::ffi::OsString> = std::iter::once("app".to_string()).chain(args).map(Into::into).collect();
+        let mut target: Option<(Location, Option<PathBuf>)> = None;
+        if let Some(p) = crate::start_arg(&os) {
+            let p = util::expand_user_path(&p.to_string_lossy());
+            if p.is_dir() {
+                target = Some((Location::Folder(p), None));
+            } else if let (true, Some(parent)) = (p.is_file(), p.parent()) {
+                target = Some((Location::Folder(parent.to_path_buf()), Some(p.clone())));
+            }
+        }
+        // Reopened after being "closed": a fresh window unless tabs are restored.
+        let fresh = was_hidden && !self.s.restore_tabs;
+        match target {
+            Some((loc, select)) => {
+                if fresh {
+                    self.tabs.clear();
+                }
+                let ti = self.open_tab(loc, true);
+                if let Some(sel) = select {
+                    self.tabs[ti].select_after_load = vec![sel];
+                }
+            }
+            None if fresh => {
+                self.tabs.clear();
+                let loc = self.start_location();
+                self.open_tab(loc, true);
+            }
+            // Win+E / exe while the window is open: a new tab.
+            None if !was_hidden => {
+                let loc = self.start_location();
+                self.open_tab(loc, true);
+            }
+            None => {}
+        }
+        ctx.request_repaint();
     }
 
     /// "Open File Explorer to": Home or This PC.
@@ -871,6 +940,7 @@ impl App {
             }
             State::Ready { exe, .. } if !self.restarting => {
                 self.restarting = true;
+                self.quitting = true;
                 self.save_settings();
                 crate::fs::ops::release_jobs_on_exit();
                 db::flush();
@@ -977,6 +1047,7 @@ impl App {
                         apply_select_after_load(t);
                     }
                 }
+                AppEvent::Activate(args) => self.activate(ctx, args),
                 AppEvent::CopyCancelled(made) => {
                     if self.dialog.is_none() {
                         self.dialog = Some(Dialog::CancelledCopy(made));
@@ -1597,6 +1668,22 @@ impl App {
                     Ok(()) if set => self.toast(t("Folders now open in File Explorer Next")),
                     Ok(()) => self.toast(t("Windows Explorer restored")),
                     Err(e) => self.error(t("Default file manager"), e),
+                }
+            }
+            Cmd::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Cmd::LaunchAtStartup(on) => {
+                let res = if on {
+                    std::env::current_exe()
+                        .map_err(|e| e.to_string())
+                        .and_then(|exe| crate::platform::set_launch_at_startup(Some(&exe)))
+                } else {
+                    crate::platform::set_launch_at_startup(None)
+                };
+                if let Err(e) = res {
+                    self.error(t("Launch at startup"), e);
                 }
             }
             Cmd::StopSearch => {

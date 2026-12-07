@@ -176,6 +176,8 @@ pub fn open_terminal(dir: &Path) {
 pub fn spawn_new_window(path: Option<&Path>) {
     if let Ok(exe) = std::env::current_exe() {
         let mut cmd = std::process::Command::new(exe);
+        // A real new window: not handed to the resident instance.
+        cmd.arg(crate::instance::ARG_NEW_PROCESS);
         if let Some(p) = path {
             cmd.arg(p);
         }
@@ -1197,4 +1199,98 @@ pub fn forward_to_explorer(args: &[std::ffi::OsString]) -> bool {
     }
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     std::process::Command::new(format!(r"{windir}\explorer.exe")).args(&args[1..]).spawn().is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// Background residency: show / hide the main window from any thread, launch
+// at Windows startup.
+
+static MAIN_TID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Called from main(): the UI thread owns the window.
+pub fn remember_main_thread() {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    MAIN_TID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+}
+
+/// The main window, even before the first frame (started hidden).
+fn main_window() -> Option<HWND> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowTextW};
+    let h = MAIN_HWND.load(Ordering::Relaxed);
+    if h != 0 {
+        return Some(HWND(h as *mut core::ffi::c_void));
+    }
+    unsafe extern "system" fn find(hwnd: HWND, out: LPARAM) -> BOOL {
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+        if String::from_utf16_lossy(&buf[..n]) == "File Explorer" {
+            unsafe { *(out.0 as *mut isize) = hwnd.0 as isize };
+            return BOOL(0); // stop
+        }
+        BOOL(1)
+    }
+    let tid = MAIN_TID.load(Ordering::Relaxed);
+    if tid == 0 {
+        return None;
+    }
+    let mut found: isize = 0;
+    unsafe {
+        let _ = EnumThreadWindows(tid, Some(find), LPARAM(&mut found as *mut isize as isize));
+    }
+    (found != 0).then_some(HWND(found as *mut core::ffi::c_void))
+}
+
+/// Hides the window (the process keeps running). Returns false if not done.
+pub fn hide_main_window() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    match main_window() {
+        Some(h) => {
+            unsafe {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+/// Shows the (possibly hidden or minimized) window and brings it to the front.
+pub fn show_main_window() {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+    if let Some(h) = main_window() {
+        unsafe {
+            let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW });
+            let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+/// Lets process `pid` take the foreground (we are the process the user just started).
+pub fn allow_set_foreground(pid: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    unsafe {
+        let _ = AllowSetForegroundWindow(pid);
+    }
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "FileExplorerNext";
+
+/// Exe registered to start with Windows (current user), if any.
+pub fn launch_at_startup_exe() -> Option<PathBuf> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    let cmd = reg_get_sz(HKEY_CURRENT_USER, RUN_KEY, Some(RUN_VALUE))?;
+    let exe = cmd.trim().strip_prefix('"')?.split('"').next()?.to_string();
+    Some(PathBuf::from(exe))
+}
+
+/// Starts `exe --background` when the user signs in (or removes it).
+pub fn set_launch_at_startup(exe: Option<&Path>) -> Result<(), String> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    match exe {
+        Some(exe) => reg_set_sz(HKEY_CURRENT_USER, RUN_KEY, Some(RUN_VALUE), &format!("\"{}\" --background", exe.display())),
+        None => reg_delete_value(HKEY_CURRENT_USER, RUN_KEY, Some(RUN_VALUE)),
+    }
 }

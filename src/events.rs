@@ -49,6 +49,8 @@ pub enum AppEvent {
         from_index: bool,
     },
     DirChanged(PathBuf),
+    /// Another launch handed over its command line (single instance).
+    Activate(Vec<String>),
     /// A copy was cancelled; these top-level items were already copied.
     CopyCancelled(Vec<PathBuf>),
     TreeChildren {

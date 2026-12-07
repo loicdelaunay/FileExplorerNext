@@ -555,4 +555,10 @@ const FR: &[(&str, &str)] = &[
     ("Next page", "Page suivante"),
     ("Page", "Page"),
     ("Previous page", "Page précédente"),
+    // Background residency, launch at startup
+    ("Closes File Explorer Next completely (it does not stay in the background)", "Ferme complètement File Explorer Next (il ne reste pas en arrière-plan)"),
+    ("Keep running in the background when closed (instant opening)", "Rester en arrière-plan après la fermeture (ouverture instantanée)"),
+    ("Launch at startup", "Lancer au démarrage"),
+    ("Launch at startup (in the background)", "Lancer au démarrage de Windows (en arrière-plan)"),
+    ("Quit", "Quitter"),
 ];

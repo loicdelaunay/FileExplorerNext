@@ -1,6 +1,11 @@
-**File Explorer Next 0.5.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.6.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
 
 Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.6.0
+
+- **Ouverture instantanée** : fermer la fenêtre laisse File Explorer Next tourner en arrière-plan (caches, index et miniatures restent chargés). Relancer l'exe, ouvrir un dossier, Win+E ou « Afficher dans le dossier » réaffiche la fenêtre en quelques millisecondes, avec le dossier demandé (et le fichier sélectionné). Option *Rester en arrière-plan après la fermeture* dans Options → Général ; menu *…* → *Quitter* pour le fermer complètement.
+- **Lancer au démarrage de Windows** (Options → Général) : démarre en arrière-plan à l'ouverture de session, prêt instantanément.
 
 ## Nouveautés de la 0.5.0
 

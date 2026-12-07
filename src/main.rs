@@ -26,6 +26,7 @@ mod compress;
 mod deepsearch;
 mod pdf;
 mod folderthumbs;
+mod instance;
 mod thumbs;
 mod updater;
 mod ui;
@@ -95,11 +96,22 @@ impl eframe::App for Shell {
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             app.save_settings();
-            fs::ops::release_jobs_on_exit();
+            if app.s.keep_running && !app.quitting && instance::is_server() {
+                // Stay in the background: the next launch is instant.
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                app.hide_window(&ctx);
+            } else {
+                fs::ops::release_jobs_on_exit();
+            }
             db::flush();
         }
         if !app.first_frame_done {
             app.first_frame_done = true;
+            // Started in the background (--background): eframe shows the
+            // window after its first frame; hide it again right away.
+            if app.hidden {
+                app.hide_window(&ctx);
+            }
             if std::env::var_os("FEN_STARTUP_TIMING").is_some() {
                 eprintln!("first frame after {:?}", app.started.elapsed());
             }
@@ -112,6 +124,7 @@ impl eframe::App for Shell {
 
     #[cfg(feature = "glow")]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        instance::stop();
         self.app.save_settings();
         fs::ops::release_jobs_on_exit();
         db::flush();
@@ -119,6 +132,7 @@ impl eframe::App for Shell {
 
     #[cfg(not(feature = "glow"))]
     fn on_exit(&mut self) {
+        instance::stop();
         self.app.save_settings();
         fs::ops::release_jobs_on_exit();
         db::flush();
@@ -212,7 +226,7 @@ fn app_icon() -> egui::IconData {
 /// Start location from the command line, accepting Explorer's syntax too:
 /// `folder`, `file` (opens its folder and selects it), `/select,file`,
 /// `/e,folder`, `/root,folder`, `/n`.
-fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
+pub(crate) fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
     for a in args.iter().skip(1) {
         let s = a.to_string_lossy();
         let s = s.trim().trim_matches('"');
@@ -248,6 +262,21 @@ fn main() -> eframe::Result {
     if platform::forward_to_explorer(&args) {
         return Ok(());
     }
+    // Single instance: hand the launch to the resident instance (instant).
+    let new_process = args.iter().any(|a| a == instance::ARG_NEW_PROCESS);
+    let background = args.iter().any(|a| a == instance::ARG_BACKGROUND);
+    let args: Vec<std::ffi::OsString> = args
+        .into_iter()
+        .filter(|a| a != instance::ARG_NEW_PROCESS && a != instance::ARG_BACKGROUND)
+        .collect();
+    if !new_process {
+        let rest: Vec<String> = args.iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+        // `--background` (startup) only checks that one is running.
+        if instance::forward(&rest, !background) {
+            return Ok(());
+        }
+    }
+    platform::remember_main_thread();
     let start: Option<PathBuf> = start_arg(&args);
     if let Err(e) = db::init() {
         eprintln!("database unavailable: {e}");
@@ -262,6 +291,7 @@ fn main() -> eframe::Result {
         .with_decorations(false)
         .with_maximized(s.maximized)
         .with_drag_and_drop(true)
+        .with_visible(!background)
         .with_icon(app_icon());
     let options = eframe::NativeOptions {
         viewport,
@@ -270,12 +300,15 @@ fn main() -> eframe::Result {
         clipboard_shortcuts: false,
         ..Default::default()
     };
+    if !new_process {
+        instance::serve();
+    }
     eframe::run_native(
         "FileExplorerNext",
         options,
         Box::new(move |cc| {
             Ok(Box::new(Shell {
-                app: app::App::new(&cc.egui_ctx, start),
+                app: app::App::new(&cc.egui_ctx, start, background),
                 last_geometry: None,
             }))
         }),

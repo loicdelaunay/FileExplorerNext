@@ -59,6 +59,8 @@ pub fn open_terminal(dir: &Path) {
 pub fn spawn_new_window(path: Option<&Path>) {
     if let Ok(exe) = std::env::current_exe() {
         let mut cmd = std::process::Command::new(exe);
+        // A real new window: not handed to the resident instance.
+        cmd.arg(crate::instance::ARG_NEW_PROCESS);
         if let Some(p) = path {
             cmd.arg(p);
         }
@@ -312,4 +314,48 @@ pub fn elevated_entry(_args: &[String]) -> Option<i32> {
 
 pub fn forward_to_explorer(_args: &[std::ffi::OsString]) -> bool {
     false
+}
+
+/// Background residency: on Linux the window is hidden through egui.
+pub fn remember_main_thread() {}
+
+pub fn hide_main_window() -> bool {
+    false
+}
+
+pub fn show_main_window() {}
+
+pub fn allow_set_foreground(_pid: u32) {}
+
+fn autostart_file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("autostart").join("file-explorer-next.desktop"))
+}
+
+/// Exe registered in the XDG autostart folder, if any.
+pub fn launch_at_startup_exe() -> Option<PathBuf> {
+    let text = std::fs::read_to_string(autostart_file()?).ok()?;
+    let exec = text.lines().find_map(|l| l.strip_prefix("Exec="))?;
+    let exe = exec.trim().strip_prefix('"')?.split('"').next()?.to_string();
+    Some(PathBuf::from(exe))
+}
+
+/// Starts `exe --background` at login (XDG autostart), or removes it.
+pub fn set_launch_at_startup(exe: Option<&Path>) -> Result<(), String> {
+    let file = autostart_file().ok_or("no config directory")?;
+    match exe {
+        Some(exe) => {
+            if let Some(d) = file.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            let body = format!(
+                "[Desktop Entry]\nType=Application\nName=File Explorer Next\nExec=\"{}\" --background\nX-GNOME-Autostart-enabled=true\n",
+                exe.display()
+            );
+            std::fs::write(&file, body).map_err(|e| e.to_string())
+        }
+        None => match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
+    }
 }
