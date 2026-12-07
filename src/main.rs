@@ -24,6 +24,7 @@ mod settings;
 mod tab;
 mod compress;
 mod deepsearch;
+mod pdf;
 mod folderthumbs;
 mod thumbs;
 mod updater;

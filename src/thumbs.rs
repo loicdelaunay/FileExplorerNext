@@ -80,6 +80,8 @@ enum Mode {
     Shell,
     /// Shell icon (exe, lnk, ico, or per-extension icons).
     Icon,
+    /// First page of a PDF (shell thumbnail if any, else built-in renderer).
+    Pdf,
 }
 
 struct Inner {
@@ -102,6 +104,8 @@ fn inner() -> &'static Inner {
         for i in 0..threads {
             std::thread::Builder::new()
                 .name(format!("thumb-{i}"))
+                // Large stack: document renderers (PDF) recurse.
+                .stack_size(16 * 1024 * 1024)
                 .spawn(worker)
                 .ok();
         }
@@ -141,6 +145,9 @@ fn mode_for(e: &FileEntry, system_icons: bool, px: u32, thumb: bool) -> Option<(
             return shell.then(|| (ThumbKey::File(e.path.clone()), Mode::Shell));
         }
         return Some((ThumbKey::File(e.path.clone()), Mode::Image));
+    }
+    if kind == FileKind::Pdf && thumb && !e.is_offline() {
+        return Some((ThumbKey::File(e.path.clone()), Mode::Pdf));
     }
     if !shell {
         return None;
@@ -353,6 +360,9 @@ fn produce(job: &Job) -> Option<image::RgbaImage> {
             .or_else(|| shell(&job.path, false, THUMB_SIZE))
             .map(|i| crate::imaging::fit(i, THUMB_SIZE)),
         (Mode::Shell, _) => shell(&job.path, false, THUMB_SIZE).map(|i| crate::imaging::fit(i, THUMB_SIZE)),
+        (Mode::Pdf, _) => shell(&job.path, false, THUMB_SIZE)
+            .or_else(|| crate::pdf::render_page(&job.path, 0, THUMB_SIZE).map(|r| r.image))
+            .map(|i| crate::imaging::fit(i, THUMB_SIZE)),
         // Icons: the exact designed size, never rescaled.
         (Mode::Icon, ThumbKey::Icon(_, px) | ThumbKey::Ext(_, px)) => shell(&job.path, true, *px),
         (Mode::Icon, ThumbKey::File(_)) => shell(&job.path, true, THUMB_SIZE),

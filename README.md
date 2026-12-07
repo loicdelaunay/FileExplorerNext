@@ -86,7 +86,7 @@ plus ancienne, pour essayer le processus.
 - **Presse-papiers compatible avec l'Explorateur Windows** (format `CF_HDROP` + « Preferred DropEffect ») : copier dans l'un, coller dans l'autre.
 - **Corbeille** : liste (emplacement d'origine, date de suppression), restaurer la sélection / tout, vider, suppression définitive.
 - **Accueil** : Accès rapide + fichiers récents. **Ce PC** : dossiers et lecteurs avec jauge d'espace libre.
-- **Volet de visualisation** (Alt+P : image, texte) et **volet Détails** (Alt+Maj+P : propriétés, dimensions…).
+- **Volet de visualisation** (Alt+P : image, texte, **PDF page par page** avec *Page 1 / N* et boutons précédente / suivante ; miniatures de la première page dans les grandes icônes ; rendu PDF intégré en Rust pur via `hayro`, sans lecteur PDF ni DLL, isolé : un PDF abîmé n'affecte que son aperçu) et **volet Détails** (Alt+Maj+P : propriétés, dimensions…).
 - **Propriétés** : boîte native de Windows (taille du contenu calculée en arrière-plan dans la boîte intégrée pour la sélection multiple / hors Windows), « Ouvrir avec », « Exécuter en tant qu'administrateur », « Ouvrir dans le Terminal », « Ouvrir dans une nouvelle fenêtre » (Ctrl+N).
 - **« Afficher plus d'options »** (Maj+F10) : le vrai menu contextuel du Shell Windows (7-Zip, Envoyer vers, extensions tierces…).
 - Fichiers OneDrive « à la demande » : jamais téléchargés pour une miniature ou un aperçu (cache de miniatures du système).
@@ -158,6 +158,7 @@ src/
 ├── thumbs.rs          service de miniatures (LIFO, générations, LRU GPU, cache SQLite)
 ├── imaging.rs         décodage rapide (JPEG réduit en DCT, EXIF, QOI)
 ├── preview.rs         chargement du volet de visualisation
+├── pdf.rs             rendu des pages PDF (aperçu, miniatures)
 ├── platform/          Windows (Shell API, presse-papiers, miniatures, lecteurs) / Unix
 └── ui/                thème Material 3 (palette tonale générée depuis l'accent), widgets,
                        barre de titre, barres d'outils, volet de navigation, vues, pages, dialogues

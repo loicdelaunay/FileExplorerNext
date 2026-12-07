@@ -34,6 +34,8 @@ pub struct PreviewState {
     pub dims: Option<(u32, u32)>,
     pub loading: bool,
     pub unsupported: bool,
+    /// Multi-page documents (PDF): (page shown, page count), 0-based.
+    pub page: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -840,8 +842,18 @@ impl App {
             self.preview.path = Some(e.path.clone());
             self.preview.loading = true;
             self.preview.req =
-                crate::preview::request(e.path.clone(), e.ext.to_string(), e.size, e.is_offline());
+                crate::preview::request(e.path.clone(), e.ext.to_string(), e.size, e.is_offline(), 0);
         }
+    }
+
+    /// Shows another page of the previewed document (PDF).
+    pub fn preview_page(&mut self, page: usize) {
+        let Some(e) = self.tab().single_selected().cloned() else { return };
+        if self.preview.path.as_ref() != Some(&e.path) {
+            return;
+        }
+        self.preview.loading = true;
+        self.preview.req = crate::preview::request(e.path.clone(), e.ext.to_string(), e.size, e.is_offline(), page);
     }
 
     // -----------------------------------------------------------------------
@@ -1042,7 +1054,8 @@ impl App {
                     if Some(&r.path) == self.preview.path.as_ref() && r.req == self.preview.req {
                         self.preview.loading = false;
                         match r.data {
-                            crate::preview::PreviewData::Image { w, h, rgba, orig } => {
+                            crate::preview::PreviewData::Image { w, h, rgba, orig, page } => {
+                                self.preview.page = page;
                                 let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
                                 self.preview.tex = Some(ctx.load_texture(
                                     "preview",

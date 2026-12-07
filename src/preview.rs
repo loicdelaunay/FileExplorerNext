@@ -14,6 +14,8 @@ pub enum PreviewData {
         h: u32,
         rgba: Vec<u8>,
         orig: Option<(u32, u32)>,
+        /// PDF: (page shown, page count), 0-based page.
+        page: Option<(usize, usize)>,
     },
     Text(String),
     Unsupported {
@@ -32,10 +34,13 @@ static LATEST: AtomicU64 = AtomicU64::new(0);
 pub const PREVIEW_MAX: u32 = 1600;
 const TEXT_MAX: usize = 128 * 1024;
 
-pub fn request(path: PathBuf, ext: String, size: u64, offline: bool) -> u64 {
+/// `page`: page to show for multi-page documents (PDF), 0-based.
+pub fn request(path: PathBuf, ext: String, size: u64, offline: bool, page: usize) -> u64 {
     let req = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::Builder::new()
         .name("preview".into())
+        // Large stack: document renderers recurse (nested PDF forms...).
+        .stack_size(32 * 1024 * 1024)
         .spawn(move || {
             crate::platform::init_com_for_thread();
             // Tiny debounce: arrow-key navigation through a folder should not
@@ -47,11 +52,11 @@ pub fn request(path: PathBuf, ext: String, size: u64, offline: bool) -> u64 {
             let data = if offline {
                 // Never hydrate cloud placeholders just to preview them.
                 match crate::platform::shell_image(&path, 1024, false) {
-                    Some(si) => PreviewData::Image { w: si.w, h: si.h, rgba: si.rgba, orig: None },
+                    Some(si) => PreviewData::Image { w: si.w, h: si.h, rgba: si.rgba, orig: None, page: None },
                     None => PreviewData::Unsupported { dims: None },
                 }
             } else {
-                load(&path, &ext, size)
+                load(&path, &ext, size, page)
             };
             if LATEST.load(Ordering::Relaxed) != req {
                 return;
@@ -66,8 +71,15 @@ pub fn latest() -> u64 {
     LATEST.load(Ordering::Relaxed)
 }
 
-fn load(path: &PathBuf, ext: &str, size: u64) -> PreviewData {
+fn load(path: &PathBuf, ext: &str, size: u64, page: usize) -> PreviewData {
     let kind = FileKind::from_ext(ext);
+    if kind == FileKind::Pdf {
+        // Built-in renderer: every page, no PDF handler needed.
+        if let Some(r) = crate::pdf::render_page(path, page, PREVIEW_MAX) {
+            let (w, h) = (r.image.width(), r.image.height());
+            return PreviewData::Image { w, h, rgba: r.image.into_raw(), orig: None, page: Some((r.page, r.pages)) };
+        }
+    }
     if FileKind::is_builtin_image(ext) {
         let orig = crate::imaging::dimensions(path);
         if let Some(img) = crate::imaging::decode_scaled(path, ext, PREVIEW_MAX) {
@@ -76,6 +88,7 @@ fn load(path: &PathBuf, ext: &str, size: u64) -> PreviewData {
                 h: img.height(),
                 orig,
                 rgba: img.into_raw(),
+                page: None,
             };
         }
     }
@@ -86,6 +99,7 @@ fn load(path: &PathBuf, ext: &str, size: u64) -> PreviewData {
                 h: si.h,
                 rgba: si.rgba,
                 orig: None,
+                page: None,
             };
         }
     }

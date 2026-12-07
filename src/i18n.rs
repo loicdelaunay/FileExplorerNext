@@ -551,4 +551,8 @@ const FR: &[(&str, &str)] = &[
     ("For my account (no administrator rights)", "Pour mon compte (sans droits administrateur)"),
     ("Windows Explorer restored (all users)", "Explorateur Windows rétabli (tous les utilisateurs)"),
     ("Your account: no administrator rights needed; also opens \"Show in folder\" from Chrome and other apps. Every user: asks for administrator rights. Keep the exe where it is (updates keep its place); restore Windows Explorer before deleting it.", "Votre compte : sans droits administrateur. Tous les utilisateurs : demande les droits administrateur. Dans les deux cas, « Afficher dans le dossier » de Chrome et des autres applications s'ouvre ici. Gardez l'exe à son emplacement (les mises à jour le conservent) ; rétablissez l'Explorateur Windows avant de le supprimer."),
+    // PDF preview
+    ("Next page", "Page suivante"),
+    ("Page", "Page"),
+    ("Previous page", "Page précédente"),
 ];

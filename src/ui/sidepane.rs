@@ -47,18 +47,49 @@ fn preview(app: &mut App, ui: &mut Ui) {
     }
     let area = ui.max_rect();
     if let Some(tex) = app.preview.tex.clone() {
+        let page = app.preview.page;
         let size = tex.size_vec2();
-        let avail = vec2(area.width(), area.height() - 50.0);
+        let bottom = if page.is_some() { 84.0 } else { 50.0 };
+        let avail = vec2(area.width(), area.height() - bottom);
         let scale = (avail.x / size.x).min(avail.y / size.y).min(2.0);
         let draw = size * scale;
         let r = Rect::from_center_size(pos2(area.center().x, area.min.y + avail.y / 2.0), draw);
-        egui::Image::new((tex.id(), draw)).corner_radius(8).paint_at(ui, r);
+        let doc = page.is_some();
+        egui::Image::new((tex.id(), draw)).corner_radius(if doc { 2 } else { 8 }).paint_at(ui, r);
+        if doc {
+            // A sheet of paper: thin border.
+            ui.painter().rect_stroke(r, 2, egui::Stroke::new(1.0, p.outline_variant), egui::StrokeKind::Outside);
+        }
+        if app.preview.loading {
+            ui.painter().rect_filled(r, 2, p.card.gamma_multiply(0.35));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+        }
         let mut caption = e.name.to_string();
-        if let Some((w, h)) = app.preview.dims {
+        if let (Some((w, h)), None) = (app.preview.dims, page) {
             caption = format!("{caption}\n{w} × {h}");
         }
         let g = widgets::elided_centered(ui, &caption, theme::body(12.0), p.on_surface_variant, area.width(), 2);
         ui.painter().galley(pos2(widgets::center_x(&g, area.center().x), area.max.y - 40.0), g, p.on_surface_variant);
+        // PDF: page navigation.
+        if let Some((cur, total)) = page {
+            let bar = Rect::from_center_size(pos2(area.center().x, area.max.y - 62.0), vec2(220.0, 30.0));
+            let mut go: Option<usize> = None;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                if widgets::icon_button_sized(ui, icons::ICON_CHEVRON_LEFT, 28.0, 20.0, t("Previous page"), cur > 0, false).clicked() {
+                    go = Some(cur.saturating_sub(1));
+                }
+                let label = format!("{} {} / {}", t("Page"), cur + 1, total);
+                let g = widgets::elided(ui, &label, theme::body(12.5), p.on_surface, 140.0, 1);
+                let (lr, _) = ui.allocate_exact_size(vec2(140.0, 28.0), egui::Sense::hover());
+                ui.painter().galley(pos2(widgets::center_x(&g, lr.center().x), lr.center().y - g.size().y / 2.0), g, p.on_surface);
+                if widgets::icon_button_sized(ui, icons::ICON_CHEVRON_RIGHT, 28.0, 20.0, t("Next page"), cur + 1 < total, false).clicked() {
+                    go = Some(cur + 1);
+                }
+            });
+            if let Some(n) = go {
+                app.preview_page(n);
+            }
+        }
     } else if let Some(text) = app.preview.text.clone() {
         ui.label(egui::RichText::new(e.name.to_string()).font(theme::semibold(13.5)).color(p.on_surface));
         ui.add_space(6.0);
