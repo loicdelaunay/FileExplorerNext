@@ -1,6 +1,12 @@
-**File Explorer Next 0.6.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.7.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
 
 Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.7.0
+
+- **Copie parallèle** (Options → Copie, désactivée par défaut) : plusieurs fichiers d'une même copie sont copiés en même temps, avec le nombre choisi (2 à 64, curseur). Les dossiers et les conflits sont traités d'abord, puis les fichiers sont répartis entre les threads, les plus gros en premier. Pause, ignorer, vérification CRC32, reprise après redémarrage et fichiers en échec fonctionnent comme en copie classique. Plus rapide avec beaucoup de petits fichiers, les SSD et les lecteurs réseau ; sur un seul disque dur (HDD), un fichier à la fois reste souvent plus rapide. Les déplacements restent séquentiels.
+- **Compression** : le nombre de cœurs utilisés se règle aussi dans Options → Copie (*Utiliser tous les cœurs du processeur*, par défaut, ou un nombre choisi). La compression était déjà parallèle : le ZIP compresse les fichiers d'une archive en même temps (un par thread), le 7z découpe les données en blocs LZMA2 compressés en parallèle.
+- **Confirmation avant « Copier en ZIP »** : la fenêtre rappelle que la copie s'arrête, que les éléments déjà copiés sont supprimés et que tout sera écrit dans un seul ZIP (avec le dossier de destination) ; *Continuer la copie* ne change rien.
 
 ## Nouveautés de la 0.6.0
 

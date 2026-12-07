@@ -219,6 +219,53 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 });
             }
+            Dialog::ConfirmCopyZip(id) => {
+                ui.set_width(480.0);
+                let op = crate::fs::ops::active().into_iter().find(|o| {
+                    let s = o.lock();
+                    s.id == *id && !s.finished && !s.cancel.load(std::sync::atomic::Ordering::Relaxed)
+                });
+                match op {
+                    // The copy ended (or was cancelled) meanwhile.
+                    None => keep = false,
+                    Some(op) => {
+                        let (dest, items) = {
+                            let s = op.lock();
+                            (s.dest.clone(), s.total_items)
+                        };
+                        title(ui, Some(icons::ICON_FOLDER_ZIP), t("Copy as a ZIP file?"));
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} {} {}",
+                                t("This copy will stop, the items it already copied will be deleted, and the"),
+                                util::format_count(items),
+                                t("items will be written as a single ZIP file in:")
+                            ))
+                            .color(p.on_surface_variant),
+                        );
+                        ui.add_space(2.0);
+                        let dest = dest.map(|d| d.display().to_string()).unwrap_or_default();
+                        let g = widgets::wrapped(ui, &dest, theme::body(12.5), p.on_surface, ui.available_width(), 2);
+                        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                        ui.painter().galley(r.min, g, p.on_surface);
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(t("Much faster for thousands of small files on a USB or network drive. The files will have to be extracted from the ZIP to be used."))
+                                .font(theme::body(12.0))
+                                .color(p.on_surface_variant),
+                        );
+                        buttons_right(ui, |ui| {
+                            if widgets::filled_button(ui, t("Copy as ZIP")).clicked() {
+                                crate::fs::ops::switch_to_zip(&op);
+                                keep = false;
+                            }
+                            if widgets::outlined_button(ui, t("Continue the copy")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                keep = false;
+                            }
+                        });
+                    }
+                }
+            }
             Dialog::Compress => {
                 let mut close = false;
                 if let Some(job) = crate::ui::compressdlg::show(app, ui, &mut close) {
@@ -621,6 +668,9 @@ struct OpView {
     files: Vec<crate::fs::ops::FileRec>,
     failed: Vec<(PathBuf, PathBuf, String)>,
     dest_external: bool,
+    /// Parallel copy: configured threads and files being copied now.
+    parallel: usize,
+    active: usize,
 }
 
 /// Transfer cards (bottom-right), TeraCopy-like for the built-in engine:
@@ -674,6 +724,8 @@ pub fn progress(app: &mut App, ctx: &egui::Context) {
                         files: if detailed { s.files.iter().rev().take(300).cloned().collect() } else { Vec::new() },
                         failed: s.failed.clone(),
                         dest_external: s.dest_external,
+                        parallel: s.parallel,
+                        active: s.active,
                     }
                 };
                 if v.elapsed.as_millis() < 400 && !v.finished {
@@ -848,15 +900,24 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
             // Current file with its own bar (built-in transfers).
             if transfer && !v.external && !v.scanning && !v.waiting && !v.current.is_empty() {
                 ui.add_space(6.0);
-                let label = if v.verifying { format!("{} {}", t("Verifying"), v.current) } else { v.current.clone() };
+                let label = if v.parallel > 1 && v.active > 1 {
+                    format!("{} · {} {}", v.current, v.active, t("files at the same time"))
+                } else if v.verifying {
+                    format!("{} {}", t("Verifying"), v.current)
+                } else {
+                    v.current.clone()
+                };
                 let g = widgets::elided(ui, &label, theme::body(12.0), p.on_surface, ui.available_width(), 1);
                 let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                 ui.painter().galley(r.min, g, p.on_surface);
                 ui.add_space(3.0);
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
-                let col = if v.verifying { p.tertiary } else { bar };
-                widgets::progress_bar(ui, r, if v.verifying { None } else { v.cur_frac }, col, p.surface_highest);
-                ui.add_space(3.0);
+                if v.parallel <= 1 {
+                    // Per-file bar (meaningless with several files at once).
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
+                    let col = if v.verifying { p.tertiary } else { bar };
+                    widgets::progress_bar(ui, r, if v.verifying { None } else { v.cur_frac }, col, p.surface_highest);
+                    ui.add_space(3.0);
+                }
                 let mut parts = vec![format!("{} / {} {}", util::format_count(v.done_items), util::format_count(v.total_items), t("items"))];
                 if v.verified > 0 {
                     parts.push(format!("{} {}", v.verified, t("verified")));
@@ -883,7 +944,7 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                                 .on_hover_text(t("Stops this copy, removes what it already copied, and writes everything as a single ZIP file to the destination: much faster for thousands of small files."))
                                 .clicked()
                             {
-                                crate::fs::ops::switch_to_zip(op);
+                                app.dialog = Some(Dialog::ConfirmCopyZip(v.id));
                             }
                         });
                     });

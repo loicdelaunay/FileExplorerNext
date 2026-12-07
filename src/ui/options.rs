@@ -614,6 +614,38 @@ fn copy(app: &mut App, ui: &mut Ui) {
         );
     });
     note(ui, t("During a transfer: pause / resume, skip the current file, cancel, and see the list of files. Failed files can be retried at the end."));
+
+    let cores = crate::ui::compressdlg::cores();
+    group(ui, t("Parallel copy"));
+    ui.add_enabled_ui(builtin, |ui| {
+        switch(ui, t("Copy several files of the same transfer at the same time"), &mut s.copy_parallel, false);
+        ui.add_enabled_ui(s.copy_parallel, |ui| {
+            slider_row(ui, t("Files copied at the same time"), &mut s.copy_parallel_threads, 2..=(cores * 2).clamp(8, 64));
+        });
+    });
+    note(ui, t("Faster with many small files, SSDs and network drives. On a single hard disk (HDD), one file at a time is often faster. Moves stay sequential."));
+
+    group(ui, t("Compression"));
+    let mut all = s.compress_threads == 0;
+    if widgets::switch_row(ui, t("Use all processor cores"), &mut all) {
+        s.compress_threads = if all { 0 } else { (cores / 2).max(1) };
+    }
+    if !all {
+        slider_row(ui, t("Processor cores used"), &mut s.compress_threads, 1..=cores.max(1));
+    }
+    note(ui, t("ZIP compresses the files of an archive in parallel, one per thread; 7z splits the data into LZMA2 blocks compressed in parallel. Can also be changed in the Compress dialog."));
+}
+
+fn slider_row(ui: &mut Ui, label: &str, value: &mut usize, range: std::ops::RangeInclusive<usize>) {
+    *value = (*value).clamp(*range.start(), *range.end());
+    ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        ui.label(label);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().slider_width = 200.0;
+            ui.add(egui::Slider::new(value, range).show_value(true));
+        });
+    });
 }
 
 fn appearance(app: &mut App, ui: &mut Ui) {

@@ -72,6 +72,8 @@ pub enum Dialog {
     Compress,
     /// A copy was cancelled: delete the items already copied?
     CancelledCopy(Vec<PathBuf>),
+    /// Confirm "Copy as ZIP" for a running copy (operation id).
+    ConfirmCopyZip(u64),
     /// Transfers interrupted by a previous exit (built-in copy engine).
     ResumeJobs(Vec<db::Job>),
     /// New version from the GitHub releases (state lives in `updater`).

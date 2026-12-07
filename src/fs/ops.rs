@@ -87,6 +87,12 @@ pub struct OpState {
     pub switch_zip: bool,
     /// Top-level items this copy created (offered for deletion on cancel).
     pub made: Vec<PathBuf>,
+    /// Parallel copy: configured thread count (0/1 = sequential) and files
+    /// being copied right now.
+    pub parallel: usize,
+    pub active: usize,
+    /// Start of the current pause (shared by parallel workers).
+    pub pause_since: Option<Instant>,
 }
 
 impl OpState {
@@ -114,6 +120,8 @@ pub struct CopyOptions {
     pub buffer_kb: u32,
     pub windows_engine: bool,
     pub persist: bool,
+    /// Files copied at the same time within one copy (1 = one at a time).
+    pub parallel: usize,
 }
 
 impl Default for CopyOptions {
@@ -126,6 +134,7 @@ impl Default for CopyOptions {
             buffer_kb: 4096,
             windows_engine: false,
             persist: true,
+            parallel: 1,
         }
     }
 }
@@ -218,6 +227,9 @@ fn new_state(kind: OpKind, title: String, count: usize, job: Option<i64>) -> OpH
         dest_external: false,
         switch_zip: false,
         made: Vec::new(),
+        parallel: 0,
+        active: 0,
+        pause_since: None,
     }))
 }
 
@@ -501,6 +513,10 @@ struct Ctx<'a> {
     opts: CopyOptions,
     paused: Arc<AtomicBool>,
     skip: Arc<AtomicBool>,
+    /// Parallel copy: files are planned first (folders created, conflicts
+    /// resolved), then copied by `parallel` threads.
+    parallel: usize,
+    jobs: Vec<(PathBuf, PathBuf, u64)>,
 }
 
 impl Ctx<'_> {
@@ -518,7 +534,13 @@ impl Ctx<'_> {
             opts: options(),
             paused,
             skip,
+            parallel: 1,
+            jobs: Vec::new(),
         }
+    }
+
+    fn is_parallel(&self) -> bool {
+        self.parallel > 1
     }
 
     fn cancelled(&self) -> bool {
@@ -530,16 +552,30 @@ impl Ctx<'_> {
         if !self.paused.load(Ordering::Relaxed) {
             return;
         }
-        let t0 = Instant::now();
+        {
+            let mut s = self.st.lock();
+            if s.pause_since.is_none() {
+                s.pause_since = Some(Instant::now());
+            }
+        }
         while self.paused.load(Ordering::Relaxed) && !self.cancelled() {
             std::thread::sleep(std::time::Duration::from_millis(60));
         }
-        self.st.lock().paused_time += t0.elapsed();
+        // Counted once even when several workers were waiting.
+        let mut s = self.st.lock();
+        if let Some(t0) = s.pause_since.take() {
+            s.paused_time += t0.elapsed();
+        }
     }
 
     /// A file could not be copied: record it, and either continue (TeraCopy
     /// behavior) or abort the transfer.
     fn fail(&mut self, src: &Path, dst: &Path, e: &std::io::Error) -> std::io::Result<()> {
+        self.record_failure(src, dst, e)
+    }
+
+    /// Records a failed file; Err if the transfer must stop (no skip on error).
+    fn record_failure(&self, src: &Path, dst: &Path, e: &std::io::Error) -> std::io::Result<()> {
         let mut s = self.st.lock();
         s.failed.push((src.to_path_buf(), dst.to_path_buf(), e.to_string()));
         s.record(util::file_name_of(src), 0, FileStatus::Failed);
@@ -637,13 +673,17 @@ fn extract_members(paths: &[PathBuf], dest: &Path, st: &OpHandle) -> Result<Vec<
 }
 
 fn transfer(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool, st: &OpHandle) -> OpResult {
+    transfer_with(srcs, dest, is_move, resume, st, options())
+}
+
+fn transfer_with(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool, st: &OpHandle, opts: CopyOptions) -> OpResult {
     let mut refresh = vec![dest.clone()];
     if is_move {
         refresh.extend(parents(&srcs));
     }
     let cancel = st.lock().cancel.clone();
     // Queue: one transfer at a time (avoids disk thrashing, like TeraCopy).
-    let _queue = if options().queue {
+    let _queue = if opts.queue {
         st.lock().waiting = true;
         let g = queue_lock().lock();
         st.lock().waiting = false;
@@ -662,6 +702,13 @@ fn transfer(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool, st: 
     }
 
     let mut ctx = Ctx::new(st, resume);
+    ctx.opts = opts;
+    // Parallel copy (option): not for moves, whose sources are deleted one
+    // item at a time once fully copied.
+    if !is_move && ctx.opts.parallel > 1 {
+        ctx.parallel = ctx.opts.parallel;
+        st.lock().parallel = ctx.parallel;
+    }
     let mut moved_pairs = Vec::new();
     let mut errors = Vec::new();
     // Top-level items that did not exist before this copy.
@@ -753,6 +800,11 @@ fn transfer(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool, st: 
         }
     }
 
+    if ctx.is_parallel() && !ctx.jobs.is_empty() && !ctx.cancelled() {
+        if let Err(e) = run_parallel(&mut ctx) {
+            errors.push(e.to_string());
+        }
+    }
     if ctx.cancelled() && !is_move {
         made.retain(|p| p.exists());
         st.lock().made = made;
@@ -827,6 +879,10 @@ fn copy_item(src: &Path, dst: &Path, ctx: &mut Ctx) -> std::io::Result<()> {
             copy_item(&child, &target, ctx)?;
         }
         Ok(())
+    } else if ctx.is_parallel() {
+        // Copied later by the worker threads.
+        ctx.jobs.push((src.to_path_buf(), dst.to_path_buf(), md.len()));
+        Ok(())
     } else {
         ctx.st.lock().current = util::file_name_of(src);
         match copy_file(src, dst, md.len(), ctx) {
@@ -849,6 +905,62 @@ fn copy_item(src: &Path, dst: &Path, ctx: &mut Ctx) -> std::io::Result<()> {
                 ctx.fail(src, dst, &e)
             }
         }
+    }
+}
+
+/// Copies the planned files with `ctx.parallel` threads (largest first, so
+/// the threads finish together). Same per-file behavior as sequential copy:
+/// resume, pause, skip, verification, errors (skipped or fatal).
+fn run_parallel(ctx: &mut Ctx) -> std::io::Result<()> {
+    use std::sync::atomic::AtomicUsize;
+    let mut jobs = std::mem::take(&mut ctx.jobs);
+    jobs.sort_by_key(|j| std::cmp::Reverse(j.2));
+    let threads = ctx.parallel.min(jobs.len()).max(1);
+    let next = AtomicUsize::new(0);
+    let fatal: Mutex<Option<std::io::Error>> = Mutex::new(None);
+    let ctx_ref: &Ctx = ctx;
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                if ctx_ref.cancelled() || fatal.lock().is_some() {
+                    break;
+                }
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some((src, dst, len)) = jobs.get(i) else { break };
+                {
+                    let mut st = ctx_ref.st.lock();
+                    st.current = util::file_name_of(src);
+                    st.active += 1;
+                }
+                let res = copy_file(src, dst, *len, ctx_ref);
+                ctx_ref.st.lock().active -= 1;
+                match res {
+                    Ok(status) => {
+                        let mut st = ctx_ref.st.lock();
+                        st.done_items += 1;
+                        match status {
+                            FileStatus::Skipped => st.skipped += 1,
+                            FileStatus::Verified => st.verified += 1,
+                            _ => {}
+                        }
+                        st.record(util::file_name_of(src), *len, status);
+                    }
+                    Err(e) => {
+                        if !ctx_ref.resume {
+                            let _ = std::fs::remove_file(dst);
+                        }
+                        ctx_ref.st.lock().done_items += 1;
+                        if let Err(stop) = ctx_ref.record_failure(src, dst, &e) {
+                            fatal.lock().get_or_insert(stop);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    match fatal.into_inner() {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }
 
@@ -898,13 +1010,17 @@ fn copy_file(src: &Path, dst: &Path, len: u64, ctx: &Ctx) -> std::io::Result<Fil
             }
         }
     }
+    let per_file = !ctx.is_parallel();
     {
         let mut s = ctx.st.lock();
-        s.cur_size = len;
-        s.cur_done = offset;
+        if per_file {
+            s.cur_size = len;
+            s.cur_done = offset;
+        }
         s.done_bytes += offset;
         s.resumed_bytes += offset;
     }
+    let mut copied = offset;
     const SMALL: u64 = 1024 * 1024;
     if len < SMALL && offset == 0 {
         std::fs::copy(src, dst)?;
@@ -931,7 +1047,7 @@ fn copy_file(src: &Path, dst: &Path, len: u64, ctx: &Ctx) -> std::io::Result<Fil
             if ctx.skip.swap(false, Ordering::Relaxed) {
                 drop(output);
                 let _ = std::fs::remove_file(dst);
-                let rest = len.saturating_sub(ctx.st.lock().cur_done);
+                let rest = len.saturating_sub(copied);
                 ctx.add_bytes(rest);
                 ctx.st.lock().resumed_bytes += rest; // not transferred: excluded from the speed
                 return Ok(FileStatus::Skipped);
@@ -941,9 +1057,12 @@ fn copy_file(src: &Path, dst: &Path, len: u64, ctx: &Ctx) -> std::io::Result<Fil
                 break;
             }
             output.write_all(&buf[..n])?;
+            copied += n as u64;
             let mut s = ctx.st.lock();
             s.done_bytes += n as u64;
-            s.cur_done += n as u64;
+            if per_file {
+                s.cur_done += n as u64;
+            }
         }
         output.flush()?;
         let _ = output.set_permissions(src_md.permissions());
@@ -1241,6 +1360,40 @@ mod tests {
         let s = st.lock();
         assert_eq!(s.failed.len(), 1, "{:?}", s.failed);
         assert_eq!(s.failed[0].0, missing);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn parallel_copy_copies_everything() {
+        let d = tmpdir("parallel");
+        let src = d.join("tree");
+        for sub in ["", "a", "a/b", "c"] {
+            std::fs::create_dir_all(src.join(sub)).unwrap();
+        }
+        let mut expected = Vec::new();
+        for (i, sub) in ["", "a", "a/b", "c"].iter().cycle().take(60).enumerate() {
+            let rel = PathBuf::from(sub).join(format!("f{i}.bin"));
+            let content = data(i * 7919 % 300_000 + 1);
+            std::fs::write(src.join(&rel), &content).unwrap();
+            expected.push((rel, content));
+        }
+        std::fs::create_dir_all(src.join("empty")).unwrap();
+        let dest = d.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let st = new_state(OpKind::Copy, String::new(), 1, None);
+        let opts = CopyOptions { parallel: 6, verify: true, ..CopyOptions::default() };
+        let _ = transfer_with(vec![src.clone()], dest.clone(), false, false, &st, opts);
+        for (rel, content) in &expected {
+            assert_eq!(&std::fs::read(dest.join("tree").join(rel)).unwrap(), content, "{rel:?}");
+        }
+        assert!(dest.join("tree/empty").is_dir());
+        let s = st.lock();
+        assert!(s.failed.is_empty(), "{:?}", s.failed);
+        assert_eq!(s.verified, 60);
+        assert_eq!(s.parallel, 6);
+        assert_eq!(s.active, 0);
+        assert_eq!(s.done_bytes, expected.iter().map(|(_, c)| c.len() as u64).sum::<u64>());
         drop(s);
         let _ = std::fs::remove_dir_all(&d);
     }

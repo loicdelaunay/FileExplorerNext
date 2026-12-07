@@ -172,6 +172,9 @@ pub struct Settings {
     pub copy_keep_dates: bool,
     pub copy_buffer_kb: u32,
     pub copy_resume: bool,
+    /// Copy several files of one transfer at the same time.
+    pub copy_parallel: bool,
+    pub copy_parallel_threads: usize,
 }
 
 impl Default for Settings {
@@ -248,6 +251,8 @@ impl Default for Settings {
             copy_keep_dates: true,
             copy_buffer_kb: 4096,
             copy_resume: true,
+            copy_parallel: false,
+            copy_parallel_threads: 4,
         }
     }
 }
@@ -353,6 +358,9 @@ impl Settings {
                 self.copy_keep_dates = d.copy_keep_dates;
                 self.copy_buffer_kb = d.copy_buffer_kb;
                 self.copy_resume = d.copy_resume;
+                self.copy_parallel = d.copy_parallel;
+                self.copy_parallel_threads = d.copy_parallel_threads;
+                self.compress_threads = d.compress_threads;
             }
             OptCat::Appearance => {
                 self.theme = d.theme;
@@ -378,6 +386,7 @@ impl Settings {
             buffer_kb: self.copy_buffer_kb,
             windows_engine: self.copy_engine == CopyEngine::Windows,
             persist: self.copy_resume,
+            parallel: if self.copy_parallel { self.copy_parallel_threads.clamp(2, 64) } else { 1 },
         }
     }
 }
