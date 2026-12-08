@@ -96,6 +96,11 @@ pub struct OpState {
     pub want_parallel: usize,
     /// Start of the current pause (shared by parallel workers).
     pub pause_since: Option<Instant>,
+    /// Pre-scan ("Preparing..."): when it started (after the queue) and what
+    /// it found so far.
+    pub scan_since: Option<Instant>,
+    pub scan_items: u64,
+    pub scan_bytes: u64,
 }
 
 impl OpState {
@@ -234,6 +239,9 @@ fn new_state(kind: OpKind, title: String, count: usize, job: Option<i64>) -> OpH
         active: 0,
         want_parallel: 0,
         pause_since: None,
+        scan_since: None,
+        scan_items: 0,
+        scan_bytes: 0,
     }))
 }
 
@@ -717,8 +725,14 @@ fn transfer_with(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool,
         None
     };
 
-    // Pre-scan for progress (bytes and item count).
-    let (bytes, files, dirs) = crate::fs::walk::measure(&srcs, &cancel, |_, _, _| {});
+    // Pre-scan for progress (bytes and item count). It can take long with
+    // many files (the card then offers "Copy as ZIP").
+    st.lock().scan_since = Some(Instant::now());
+    let (bytes, files, dirs) = crate::fs::walk::measure(&srcs, &cancel, |b, f, d| {
+        let mut s = st.lock();
+        s.scan_bytes = b;
+        s.scan_items = f + d;
+    });
     {
         let mut s = st.lock();
         s.total_bytes = bytes;
@@ -1495,6 +1509,42 @@ mod tests {
         assert_eq!(s, "data 7".repeat(500));
         let leftovers = std::fs::read_dir(&dest).unwrap().count();
         assert_eq!(leftovers, 1, "only the zip at the destination (parts were local)");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn copy_as_zip_during_scan() {
+        let d = tmpdir("scanzip");
+        let src = d.join("docs");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        for i in 0..20 {
+            std::fs::write(src.join(format!("sub/f{i}.txt")), format!("doc {i}")).unwrap();
+        }
+        let dest = d.join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+        let st = new_state(OpKind::Copy, String::new(), 1, None);
+        {
+            let mut s = st.lock();
+            s.srcs = vec![src.clone()];
+            s.dest = Some(dest.clone());
+        }
+        // "Copy as ZIP" clicked while the copy is still scanning.
+        switch_to_zip(&st);
+        let opts = CopyOptions { queue: false, ..options() };
+        transfer_with(vec![src.clone()], dest.clone(), false, false, &st, opts).unwrap();
+        assert!(st.lock().scan_since.is_some());
+        assert!(!dest.join("docs").exists(), "nothing copied");
+        assert!(st.lock().made.is_empty());
+        after_cancel(&st);
+        let zip = dest.join("docs.zip");
+        for _ in 0..200 {
+            if zip.exists() && zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let a = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        assert_eq!(a.len(), 22, "20 files + 2 folders");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

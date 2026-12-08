@@ -210,32 +210,7 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
         }
         let ok = (|| -> windows::core::Result<()> {
             EmptyClipboard()?;
-            let mut list: Vec<u16> = Vec::new();
-            for p in paths {
-                list.extend(p.as_os_str().encode_wide());
-                list.push(0);
-            }
-            list.push(0);
-            let header = std::mem::size_of::<DROPFILES>();
-            let total = header + list.len() * 2;
-            let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, total)?;
-            let ptr = GlobalLock(h) as *mut u8;
-            if ptr.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            let df = DROPFILES {
-                pFiles: header as u32,
-                pt: POINT { x: 0, y: 0 },
-                fNC: false.into(),
-                fWide: true.into(),
-            };
-            std::ptr::write_unaligned(ptr as *mut DROPFILES, df);
-            std::ptr::copy_nonoverlapping(
-                list.as_ptr() as *const u8,
-                ptr.add(header),
-                list.len() * 2,
-            );
-            let _ = GlobalUnlock(h);
+            let h = hdrop_global(paths)?;
             SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(h.0)))?;
 
             let fmt = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
@@ -252,6 +227,36 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
         .is_ok();
         let _ = CloseClipboard();
         ok
+    }
+}
+
+/// The classic Windows file list (CF_HDROP: DROPFILES + NUL-separated
+/// UTF-16 paths), in movable global memory.
+unsafe fn hdrop_global(paths: &[PathBuf]) -> windows::core::Result<HGLOBAL> {
+    let mut list: Vec<u16> = Vec::new();
+    for p in paths {
+        list.extend(p.as_os_str().encode_wide());
+        list.push(0);
+    }
+    list.push(0);
+    let header = std::mem::size_of::<DROPFILES>();
+    let total = header + list.len() * 2;
+    unsafe {
+        let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, total)?;
+        let ptr = GlobalLock(h) as *mut u8;
+        if ptr.is_null() {
+            return Err(windows::core::Error::from_thread());
+        }
+        let df = DROPFILES {
+            pFiles: header as u32,
+            pt: POINT { x: 0, y: 0 },
+            fNC: false.into(),
+            fWide: true.into(),
+        };
+        std::ptr::write_unaligned(ptr as *mut DROPFILES, df);
+        std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, ptr.add(header), list.len() * 2);
+        let _ = GlobalUnlock(h);
+        Ok(h)
     }
 }
 
@@ -824,34 +829,87 @@ pub fn has_native_drag() -> bool {
 /// windows accept the files. Blocks until the drop; returns true if the
 /// target accepted it.
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
-    use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHDoDragDrop};
     unsafe {
-        let pidls: Vec<*mut ITEMIDLIST> = paths
+        let items: Vec<(&PathBuf, *mut ITEMIDLIST)> = paths
             .iter()
-            .map(|p| ILCreateFromPathW(&HSTRING::from(p.as_os_str())))
-            .filter(|p| !p.is_null())
+            .map(|p| (p, ILCreateFromPathW(&HSTRING::from(p.as_os_str()))))
+            .filter(|(_, pidl)| !pidl.is_null())
             .collect();
-        if pidls.is_empty() {
+        if items.is_empty() {
             return false;
         }
-        // Absolute PIDLs relative to the desktop (no common parent needed):
-        // the shell data object offers CF_HDROP, shell ID lists, file names...
-        let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
-        let data: windows::core::Result<IDataObject> = SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
-        let hwnd = MAIN_HWND.load(Ordering::Relaxed);
-        let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
+        let hwnd = HWND(MAIN_HWND.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+        let data = drag_data_object(&items, hwnd);
+        if let Some(d) = &data {
+            ensure_hdrop(d, paths);
+        }
+        let owner = (!hwnd.0.is_null()).then_some(hwnd);
         // Default drop source and drag image provided by the shell.
-        let res = match data {
-            Ok(d) => SHDoDragDrop(owner, &d, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK),
-            Err(e) => Err(e),
+        let res = match &data {
+            Some(d) => SHDoDragDrop(owner, d, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK),
+            None => Err(windows::core::Error::from_thread()),
         };
-        for p in pidls {
-            ILFree(Some(p as *const ITEMIDLIST));
+        for (_, pidl) in items {
+            ILFree(Some(pidl as *const ITEMIDLIST));
         }
         matches!(res, Ok(effect) if effect.0 != 0)
+    }
+}
+
+/// The data object Explorer itself drags: made by the items' folder when
+/// they share one (file list, file names, shell IDs, contents...), else a
+/// generic shell data object (search results from several folders).
+unsafe fn drag_data_object(
+    items: &[(&PathBuf, *mut windows::Win32::UI::Shell::Common::ITEMIDLIST)],
+    owner: HWND,
+) -> Option<windows::Win32::System::Com::IDataObject> {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ILFindLastID, IShellFolder, SHBindToParent, SHCreateDataObject};
+    unsafe {
+        let parent = items[0].0.parent();
+        if parent.is_some() && items.iter().all(|(p, _)| p.parent() == parent) {
+            if let Ok(folder) = SHBindToParent::<IShellFolder>(items[0].1, None) {
+                let children: Vec<*const ITEMIDLIST> = items.iter().map(|(_, pidl)| ILFindLastID(*pidl) as *const ITEMIDLIST).collect();
+                if let Ok(d) = folder.GetUIObjectOf::<IDataObject>(owner, &children, None) {
+                    return Some(d);
+                }
+            }
+        }
+        let abs: Vec<*const ITEMIDLIST> = items.iter().map(|(_, pidl)| *pidl as *const ITEMIDLIST).collect();
+        SHCreateDataObject(None, Some(&abs), None::<&IDataObject>).ok()
+    }
+}
+
+/// Browsers (Chrome: Google Drive, Gmail...) and many apps only accept the
+/// classic file list (CF_HDROP); without it they show the "forbidden"
+/// cursor. Added when the data object does not offer it.
+unsafe fn ensure_hdrop(data: &windows::Win32::System::Com::IDataObject, paths: &[PathBuf]) {
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
+    unsafe {
+        let fmt = FORMATETC {
+            cfFormat: CF_HDROP.0,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
+        if data.QueryGetData(&fmt).is_ok() {
+            return;
+        }
+        let Ok(h) = hdrop_global(paths) else { return };
+        let medium = STGMEDIUM {
+            tymed: TYMED_HGLOBAL.0 as u32,
+            u: STGMEDIUM_0 { hGlobal: h },
+            pUnkForRelease: std::mem::ManuallyDrop::new(None),
+        };
+        // fRelease: the data object owns the memory once accepted.
+        if data.SetData(&fmt, &medium, true).is_err() {
+            let _ = windows::Win32::Foundation::GlobalFree(Some(h));
+        }
     }
 }
 

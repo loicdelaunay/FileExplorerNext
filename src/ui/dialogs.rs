@@ -341,20 +341,23 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     // The copy ended (or was cancelled) meanwhile.
                     None => keep = false,
                     Some(op) => {
-                        let (dest, items) = {
+                        let (dest, items, scanning) = {
                             let s = op.lock();
-                            (s.dest.clone(), s.total_items)
+                            (s.dest.clone(), s.total_items, s.scanning)
                         };
                         title(ui, Some(icons::ICON_FOLDER_ZIP), t("Copy as a ZIP file?"));
-                        ui.label(
-                            egui::RichText::new(format!(
+                        let text = if scanning {
+                            // Still counting the files: nothing copied yet.
+                            t("This copy will stop (nothing has been copied yet) and the selected items will be written as a single ZIP file in:").to_string()
+                        } else {
+                            format!(
                                 "{} {} {}",
                                 t("This copy will stop, the items it already copied will be deleted, and the"),
                                 util::format_count(items),
                                 t("items will be written as a single ZIP file in:")
-                            ))
-                            .color(p.on_surface_variant),
-                        );
+                            )
+                        };
+                        ui.label(egui::RichText::new(text).color(p.on_surface_variant));
                         ui.add_space(2.0);
                         let dest = dest.map(|d| d.display().to_string()).unwrap_or_default();
                         let g = widgets::wrapped(ui, &dest, theme::body(12.5), p.on_surface, ui.available_width(), 2);
@@ -783,6 +786,12 @@ struct OpView {
     /// Parallel copy: configured threads and files being copied now.
     parallel: usize,
     active: usize,
+    /// A plain copy (known sources and destination): "Copy as ZIP" possible.
+    can_zip: bool,
+    /// Pre-scan: duration and what it found so far.
+    scan_secs: f64,
+    scan_items: u64,
+    scan_bytes: u64,
 }
 
 /// Transfer cards (bottom-right), TeraCopy-like for the built-in engine:
@@ -838,6 +847,10 @@ pub fn progress(app: &mut App, ctx: &egui::Context) {
                         dest_external: s.dest_external,
                         parallel: s.parallel.max(s.want_parallel),
                         active: s.active,
+                        can_zip: !s.srcs.is_empty() && s.dest.is_some(),
+                        scan_secs: s.scan_since.map_or(0.0, |t| t.elapsed().as_secs_f64()),
+                        scan_items: s.scan_items,
+                        scan_bytes: s.scan_bytes,
                     }
                 };
                 if v.elapsed.as_millis() < 400 && !v.finished {
@@ -855,6 +868,40 @@ pub fn progress(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// Hint + "Copy as ZIP" / "Multi-thread" buttons on a slow copy's card.
+/// `scanning`: nothing copied yet (pre-scan), for the tooltip.
+fn offer_row(app: &mut App, ui: &mut Ui, id: u64, hint: &str, zip: bool, mt: bool, scanning: bool) {
+    let p = app.pal;
+    ui.horizontal(|ui| {
+        let btn_w = if zip && mt { 290.0 } else { 150.0 };
+        let g = widgets::elided(ui, hint, theme::body(11.5), p.on_surface_variant, (ui.available_width() - btn_w).max(60.0), 2);
+        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+        ui.painter().galley(r.min, g, p.on_surface_variant);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let zip_tip = if scanning {
+                t("Stops this copy before it starts copying and writes everything as a single ZIP file to the destination: much faster for thousands of small files.")
+            } else {
+                t("Stops this copy, removes what it already copied, and writes everything as a single ZIP file to the destination: much faster for thousands of small files.")
+            };
+            if zip
+                && widgets::pill_button(ui, Some(icons::ICON_FOLDER_ZIP), t("Copy as ZIP"), false, true, widgets::Variant::Tonal)
+                    .on_hover_text(zip_tip)
+                    .clicked()
+            {
+                app.dialog = Some(Dialog::ConfirmCopyZip(id));
+            }
+            if mt
+                && widgets::pill_button(ui, Some(icons::ICON_SPEED), t("Multi-thread"), false, true, widgets::Variant::Tonal)
+                    .on_hover_text(t("Copies the remaining files several at a time (this copy only)."))
+                    .clicked()
+            {
+                app.dialog = Some(Dialog::ConfirmParallelCopy(id));
+            }
+        });
+    });
+}
+
 /// Id of the "details expanded" flag of an operation card.
 fn details_id(op: u64) -> Id {
     Id::unique(("op-details", op))
@@ -866,6 +913,8 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
     let p = app.pal;
     let transfer = matches!(v.kind, OpKind::Copy | OpKind::Move);
     let controls = transfer && !v.external && !v.finished;
+    // "…" menu: force "Copy as ZIP" or multi-thread for this copy at any time.
+    let more = v.kind == OpKind::Copy && v.can_zip && !v.external && !v.finished;
     let details_id = details_id(v.id);
     let mut detailed = ui.ctx().data(|d| d.get_temp::<bool>(details_id)).unwrap_or(false);
     let with_errors = v.finished && !v.failed.is_empty();
@@ -897,7 +946,7 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                 };
                 ui.label(egui::RichText::new(icon.codepoint).font(icons::font(icon, 20.0)).color(col));
                 let title = if with_errors { t("Finished with errors").to_string() } else { v.title.clone() };
-                let reserve = if controls { 4.0 * 30.0 } else { 2.0 * 30.0 };
+                let reserve = if controls { 4.0 * 30.0 } else { 2.0 * 30.0 } + if more { 30.0 } else { 0.0 };
                 let g = widgets::elided(ui, &title, theme::semibold(13.0), p.on_surface, ui.available_width() - reserve, 1);
                 let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                 ui.painter().galley(r.min, g, p.on_surface);
@@ -931,6 +980,22 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                             detailed = !detailed;
                             ui.ctx().data_mut(|d| d.insert_temp(details_id, detailed));
                         }
+                    }
+                    if more {
+                        let resp = widgets::icon_button_sized(ui, icons::ICON_MORE_HORIZ, 28.0, 18.0, t("More options"), true, false);
+                        egui::Popup::menu(&resp).show(|ui| {
+                            widgets::menu_frame(ui, 300.0);
+                            if widgets::menu_item(ui, Some(icons::ICON_FOLDER_ZIP), t("Copy as ZIP"), None, true).clicked() {
+                                app.dialog = Some(Dialog::ConfirmCopyZip(v.id));
+                            }
+                            if v.parallel > 1 {
+                                // Already parallel: show how many files at once.
+                                let label = format!("{} ({} {})", t("Multi-thread"), v.parallel, t("files at the same time"));
+                                widgets::menu_item(ui, Some(icons::ICON_SPEED), &label, None, false);
+                            } else if widgets::menu_item(ui, Some(icons::ICON_SPEED), t("Copy in multi-thread"), None, true).clicked() {
+                                app.dialog = Some(Dialog::ConfirmParallelCopy(v.id));
+                            }
+                        });
                     }
                 });
             });
@@ -985,6 +1050,14 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                 t("Windows is handling this transfer").to_string()
             } else if v.waiting {
                 t("Waiting in queue…").to_string()
+            } else if v.scanning && v.scan_items > 0 {
+                format!(
+                    "{} {} {} · {}",
+                    t("Preparing..."),
+                    util::format_count(v.scan_items),
+                    t("items found"),
+                    util::format_size(v.scan_bytes)
+                )
             } else if v.scanning {
                 t("Preparing...").to_string()
             } else if v.total_b > 0 {
@@ -1008,6 +1081,12 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
             let g = widgets::elided(ui, &status, theme::body(11.5), p.on_surface_variant, ui.available_width(), 1);
             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
             ui.painter().galley(r.min, g, p.on_surface_variant);
+
+            // The pre-scan itself is long (many files): offer "Copy as ZIP" already.
+            if v.kind == OpKind::Copy && v.can_zip && v.scanning && !v.waiting && !v.external && v.scan_secs >= 30.0 {
+                ui.add_space(6.0);
+                offer_row(app, ui, v.id, t("Long analysis, many files:"), true, false, true);
+            }
 
             // Current file with its own bar (built-in transfers).
             if transfer && !v.external && !v.scanning && !v.waiting && !v.current.is_empty() {
@@ -1045,7 +1124,7 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
 
                 // Many files to a USB / network destination: one ZIP is much faster.
                 let remaining = if v.speed > 0.0 { v.total_b.saturating_sub(v.done_b) as f64 / v.speed } else { 0.0 };
-                let offer_zip = v.kind == OpKind::Copy && v.dest_external && v.total_items > 1000 && remaining > 120.0 && v.elapsed.as_secs() >= 3;
+                let offer_zip = v.kind == OpKind::Copy && v.can_zip && v.dest_external && v.total_items > 1000 && remaining > 120.0 && v.elapsed.as_secs() >= 3;
                 // Slow copy: copying several files at once is often faster.
                 let offer_mt = v.kind == OpKind::Copy
                     && v.parallel <= 1
@@ -1055,29 +1134,7 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                 if offer_zip || offer_mt {
                     ui.add_space(6.0);
                     let hint = if offer_zip { t("Many small files to a slow device:") } else { t("Slow copy:") };
-                    ui.horizontal(|ui| {
-                        let btn_w = if offer_zip && offer_mt { 290.0 } else { 150.0 };
-                        let g = widgets::elided(ui, hint, theme::body(11.5), p.on_surface_variant, (ui.available_width() - btn_w).max(60.0), 2);
-                        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                        ui.painter().galley(r.min, g, p.on_surface_variant);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if offer_zip
-                                && widgets::pill_button(ui, Some(icons::ICON_FOLDER_ZIP), t("Copy as ZIP"), false, true, widgets::Variant::Tonal)
-                                    .on_hover_text(t("Stops this copy, removes what it already copied, and writes everything as a single ZIP file to the destination: much faster for thousands of small files."))
-                                    .clicked()
-                            {
-                                app.dialog = Some(Dialog::ConfirmCopyZip(v.id));
-                            }
-                            if offer_mt
-                                && widgets::pill_button(ui, Some(icons::ICON_SPEED), t("Multi-thread"), false, true, widgets::Variant::Tonal)
-                                    .on_hover_text(t("Copies the remaining files several at a time (this copy only)."))
-                                    .clicked()
-                            {
-                                app.dialog = Some(Dialog::ConfirmParallelCopy(v.id));
-                            }
-                        });
-                    });
+                    offer_row(app, ui, v.id, hint, offer_zip, offer_mt, false);
                 }
             }
 

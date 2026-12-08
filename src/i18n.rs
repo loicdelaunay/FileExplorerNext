@@ -601,4 +601,9 @@ const FR: &[(&str, &str)] = &[
     ("Multi-thread", "Multithread"),
     ("Slow copy:", "Copie lente :"),
     ("The files not copied yet will be copied several at a time, for this copy only (the option in Options > Copy does not change).", "Les fichiers pas encore copiés seront copiés plusieurs à la fois, pour cette copie uniquement (l'option dans Options > Copie ne change pas)."),
+    ("Long analysis, many files:", "Analyse longue, beaucoup de fichiers :"),
+    ("Stops this copy before it starts copying and writes everything as a single ZIP file to the destination: much faster for thousands of small files.", "Arrête cette copie avant qu'elle commence à copier et écrit tout dans un seul fichier ZIP à la destination : bien plus rapide pour des milliers de petits fichiers."),
+    ("This copy will stop (nothing has been copied yet) and the selected items will be written as a single ZIP file in:", "Cette copie va s'arrêter (rien n'a encore été copié) et les éléments sélectionnés seront écrits dans un seul fichier ZIP dans :"),
+    ("items found", "éléments trouvés"),
+    ("More options", "Plus d'options"),
 ];

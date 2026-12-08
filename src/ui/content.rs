@@ -96,7 +96,8 @@ fn name_fg(o: &Opts, e: &FileEntry, sel: bool, p: &Palette) -> Color32 {
 /// Geometry of the current layout (content coordinates relative to `origin`).
 #[derive(Clone, Copy)]
 enum Geo {
-    Rows { origin: Pos2, top: f32, row_h: f32, width: f32 },
+    /// `left`: free gutter before the rows; `width`: right edge of the rows.
+    Rows { origin: Pos2, top: f32, row_h: f32, left: f32, width: f32 },
     Grid { origin: Pos2, pad: Vec2, cell: Vec2, cols: usize },
     Columns { origin: Pos2, pad: Vec2, col_w: f32, row_h: f32, rows: usize },
 }
@@ -104,9 +105,9 @@ enum Geo {
 impl Geo {
     fn item_rect(&self, pos: usize) -> Rect {
         match *self {
-            Geo::Rows { origin, top, row_h, width } => Rect::from_min_size(
-                origin + vec2(0.0, top + pos as f32 * row_h),
-                vec2(width, row_h),
+            Geo::Rows { origin, top, row_h, left, width } => Rect::from_min_max(
+                origin + vec2(left, top + pos as f32 * row_h),
+                origin + vec2(width, top + (pos + 1) as f32 * row_h),
             ),
             Geo::Grid { origin, pad, cell, cols } => {
                 let (r, c) = (pos / cols, pos % cols);
@@ -132,9 +133,9 @@ impl Geo {
             return v;
         }
         match *self {
-            Geo::Rows { top, row_h, width, .. } => {
-                if r.min.x > width {
-                    return v; // only free space to the right of the columns
+            Geo::Rows { top, row_h, left, width, .. } => {
+                if r.min.x > width || r.max.x < left {
+                    return v; // only free space left / right of the rows
                 }
                 let a = ((r.min.y - top) / row_h).floor().max(0.0) as usize;
                 let b = ((r.max.y - top) / row_h).floor();
@@ -709,7 +710,10 @@ fn details(app: &mut App, ui: &mut Ui) {
     let cols = columns_for(&loc, &app.s.columns);
     let chk_w = if o.checkboxes { 30.0 } else { 0.0 };
     let left = 12.0;
-    let total_w = left + chk_w + cols.iter().map(|c| c.width(&app.s.columns)).sum::<f32>() + 24.0;
+    // Free space before the rows (like on the right and below them): a
+    // right-click there is "the folder background" (Paste, New...).
+    let gutter = 16.0;
+    let total_w = gutter + left + chk_w + cols.iter().map(|c| c.width(&app.s.columns)).sum::<f32>() + 24.0;
     let n = app.tabs[ti].view.len();
     let tab_id = app.tabs[ti].id;
     let cut = cut_set(app);
@@ -731,6 +735,7 @@ fn details(app: &mut App, ui: &mut Ui) {
             origin,
             top: header_h,
             row_h,
+            left: gutter,
             width: rows_w,
         };
         app.tabs[ti].layout = LayoutInfo {
@@ -807,7 +812,7 @@ fn details(app: &mut App, ui: &mut Ui) {
         paint_marquee(app, ui, origin);
         // Sticky header (painted last so it covers rows scrolling below it).
         let hy = origin.y + vp.min.y;
-        details_header(app, ui, &cols, pos2(origin.x, hy), content_w, header_h, left + chk_w);
+        details_header(app, ui, &cols, pos2(origin.x, hy), content_w, header_h, gutter + left + chk_w);
     });
 }
 
@@ -917,7 +922,7 @@ fn list(app: &mut App, ui: &mut Ui) {
     let o = opts(app);
     let row_h = if o.compact { 24.0 } else { 28.0 };
     let col_w = 280.0;
-    let pad = vec2(12.0, 10.0);
+    let pad = vec2(16.0, 10.0);
     let n = app.tabs[ti].view.len();
     let tab_id = app.tabs[ti].id;
     let cut = cut_set(app);
@@ -1032,7 +1037,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
     let n = app.tabs[ti].view.len();
     let tab_id = app.tabs[ti].id;
     let cut = cut_set(app);
-    let pad = vec2(12.0, 10.0);
+    let pad = vec2(16.0, 10.0);
     let avail_w = ui.available_width() - pad.x * 2.0 - 4.0;
     let (cell, icon, flow) = grid_params(mode, o.compact, avail_w);
     let cols = ((avail_w / cell.x).floor() as usize).max(1);

@@ -1,6 +1,13 @@
-**File Explorer Next 0.8.1** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.9.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
 
 Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.9.0
+
+- **Menu « … » sur la carte de copie** : forcer à tout moment *Copier en ZIP* ou *Copier en multithread* pour cette copie (avec confirmation), sans attendre que la carte le propose. Quand la copie est déjà multithread, le menu indique le nombre de fichiers copiés en même temps.
+- **Analyse longue → « Copier en ZIP »** : l'étape *Préparation…* (analyse des fichiers avant la copie) affiche maintenant le nombre d'éléments trouvés et leur taille ; si elle dure plus de 30 secondes, la carte propose *Copier en ZIP* (rien n'est encore copié, tout est écrit dans un seul ZIP à la destination).
+- **Correction du glisser-déposer vers Chrome / Google Drive** : glisser un fichier (un ZIP par exemple) vers Google Drive dans Chrome affichait le curseur interdit. Le glissement fournit maintenant l'objet de données de l'Explorateur avec la liste de fichiers classique (`CF_HDROP`) que Chrome attend.
+- **Marge à gauche des fichiers et dossiers** (vue Détails, Liste, icônes) : un clic droit dans cette marge ouvre le menu du dossier (*Coller*, *Nouveau*…) pour coller dans le dossier affiché plutôt que dans un élément ; elle sert aussi à commencer une sélection au lasso.
 
 ## Nouveautés de la 0.8.1
 
