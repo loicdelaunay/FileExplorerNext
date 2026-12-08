@@ -130,6 +130,8 @@ pub struct CopyOptions {
     pub persist: bool,
     /// Files copied at the same time within one copy (1 = one at a time).
     pub parallel: usize,
+    /// Built-in delete engine (direct Recycle Bin, parallel permanent delete).
+    pub fast_delete: bool,
 }
 
 impl Default for CopyOptions {
@@ -143,6 +145,7 @@ impl Default for CopyOptions {
             windows_engine: false,
             persist: true,
             parallel: 1,
+            fast_delete: true,
         }
     }
 }
@@ -323,12 +326,19 @@ pub fn start(op: Op) {
                 s.finished = true;
                 let long = s.started.elapsed().as_secs() >= 5;
                 if long && result.is_ok() && !cancelled && s.failed.is_empty() && !s.external {
-                    emit(AppEvent::Toast(format!(
-                        "{} · {} · {}/s",
-                        t("Transfer complete"),
-                        util::format_size(s.done_bytes),
-                        util::format_size(s.speed() as u64)
-                    )));
+                    let msg = match s.kind {
+                        OpKind::Delete | OpKind::Purge => format!("{} · {}", t("Deletion complete"), deleted_label(s.done_items)),
+                        OpKind::Recycle | OpKind::Restore => String::new(),
+                        _ => format!(
+                            "{} · {} · {}/s",
+                            t("Transfer complete"),
+                            util::format_size(s.done_bytes),
+                            util::format_size(s.speed() as u64)
+                        ),
+                    };
+                    if !msg.is_empty() {
+                        emit(AppEvent::Toast(msg));
+                    }
                 }
             }
             if cancelled {
@@ -489,12 +499,16 @@ fn run(op: Op, st: &OpHandle) -> OpResult {
         }
         Op::Delete { paths, permanent } => {
             let refresh: Vec<PathBuf> = parents(&paths);
-            if permanent {
+            if permanent && options().fast_delete {
+                delete_fast(&paths, st).map_err(|e| (e, refresh.clone()))?;
+            } else if permanent {
                 delete_permanently(&paths, st).map_err(|e| (e, refresh.clone()))?;
             } else {
                 st.lock().scanning = false;
-                trash::delete_all(&paths).map_err(|e| (e.to_string(), refresh.clone()))?;
+                let r = recycle(&paths);
+                // Even after an error: the items that went are restorable.
                 undo_push(UndoAction::Recycled(paths.clone()));
+                r.map_err(|e| (e, refresh.clone()))?;
             }
             Ok((refresh, Vec::new()))
         }
@@ -505,8 +519,12 @@ fn run(op: Op, st: &OpHandle) -> OpResult {
             Ok((refresh, Vec::new()))
         }
         Op::Purge(items) => {
-            st.lock().scanning = false;
-            trash::os_limited::purge_all(items).map_err(|e| (e.to_string(), Vec::new()))?;
+            if options().fast_delete {
+                purge_fast(items, st).map_err(|e| (e, Vec::new()))?;
+            } else {
+                st.lock().scanning = false;
+                trash::os_limited::purge_all(items).map_err(|e| (e.to_string(), Vec::new()))?;
+            }
             Ok((Vec::new(), Vec::new()))
         }
     }
@@ -1193,9 +1211,96 @@ fn delete_permanently(paths: &[PathBuf], st: &OpHandle) -> Result<(), String> {
         }
         st.lock().current = util::file_name_of(p);
         if let Err(e) = remove_path(p) {
-            errors.push(format!("{}: {}", util::file_name_of(p), e));
+            errors.push(crate::fs::fastdel::error_message(p, &e));
         }
         st.lock().done_items += 1;
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// Recycle Bin, through the built-in engine when enabled (direct move into
+/// the Recycle Bin, see `platform::fast_recycle`), the shell otherwise and
+/// for the items the engine leaves to it.
+fn recycle(paths: &[PathBuf]) -> Result<(), String> {
+    let (rest, mut errors) = if options().fast_delete {
+        crate::platform::fast_recycle(paths)
+    } else {
+        (paths.to_vec(), Vec::new())
+    };
+    if !rest.is_empty() {
+        if let Err(e) = trash::delete_all(&rest) {
+            errors.push(e.to_string());
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// Card text while deleting: "12 345 items deleted".
+fn deleted_label(n: u64) -> String {
+    format!("{} {}", util::format_count(n), t("items deleted"))
+}
+
+/// Built-in permanent delete: parallel, no counting pass first.
+fn delete_fast(paths: &[PathBuf], st: &OpHandle) -> Result<(), String> {
+    let cancel = {
+        let mut s = st.lock();
+        s.scanning = false;
+        // Unknown total: the bar is indeterminate, the card shows the count.
+        s.total_items = 0;
+        s.cancel.clone()
+    };
+    let prog = crate::fs::fastdel::Progress::new(|n| {
+        let mut s = st.lock();
+        s.done_items = n;
+        s.current = deleted_label(n);
+    });
+    let errors = crate::fs::fastdel::remove_all(paths, &cancel, &|n| prog.add(n));
+    st.lock().done_items = prog.done();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// Built-in "Empty Recycle Bin" / "Delete" in the Recycle Bin: the items'
+/// files are deleted directly (in parallel), then their records.
+fn purge_fast(items: Vec<trash::TrashItem>, st: &OpHandle) -> Result<(), String> {
+    let mut direct = Vec::new();
+    let mut rest = Vec::new();
+    for it in items {
+        match crate::platform::trash_item_files(&it) {
+            Some(files) => direct.push(files),
+            None => rest.push(it),
+        }
+    }
+    let data: Vec<PathBuf> = direct.iter().map(|(d, _)| d.clone()).collect();
+    let mut errors = if data.is_empty() { Vec::new() } else { delete_fast(&data, st).err().into_iter().collect() };
+    let mut dirs = Vec::new();
+    for (d, record) in &direct {
+        // Records go only with their data (a failed item stays restorable).
+        if std::fs::symlink_metadata(d).is_err() {
+            let _ = std::fs::remove_file(record);
+        }
+        if let Some(parent) = record.parent() {
+            if !dirs.iter().any(|x: &PathBuf| x == parent) {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+    }
+    crate::platform::notify_dirs_changed(&dirs);
+    if !rest.is_empty() && !st.lock().cancel.load(Ordering::Relaxed) {
+        if let Err(e) = trash::os_limited::purge_all(rest) {
+            errors.push(e.to_string());
+        }
     }
     if errors.is_empty() {
         Ok(())
@@ -1303,7 +1408,7 @@ pub fn undo() -> Result<Vec<PathBuf>, String> {
         }
         UndoAction::Created(paths) => {
             let refresh = parents(&paths);
-            trash::delete_all(&paths).map_err(|e| e.to_string())?;
+            recycle(&paths)?;
             Ok(refresh)
         }
         UndoAction::Recycled(paths) => {

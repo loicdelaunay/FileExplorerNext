@@ -179,6 +179,8 @@ pub struct Settings {
     /// Copy several files of one transfer at the same time.
     pub copy_parallel: bool,
     pub copy_parallel_threads: usize,
+    /// Built-in delete engine (direct Recycle Bin, parallel permanent delete).
+    pub delete_fast: bool,
 }
 
 impl Default for Settings {
@@ -259,6 +261,7 @@ impl Default for Settings {
             copy_resume: true,
             copy_parallel: false,
             copy_parallel_threads: 4,
+            delete_fast: true,
         }
     }
 }
@@ -369,6 +372,7 @@ impl Settings {
                 self.copy_parallel = d.copy_parallel;
                 self.copy_parallel_threads = d.copy_parallel_threads;
                 self.compress_threads = d.compress_threads;
+                self.delete_fast = d.delete_fast;
             }
             OptCat::Appearance => {
                 self.theme = d.theme;
@@ -406,6 +410,7 @@ impl Settings {
             windows_engine: self.copy_engine == CopyEngine::Windows,
             persist: self.copy_resume,
             parallel: if self.copy_parallel { self.copy_parallel_threads.clamp(2, 64) } else { 1 },
+            fast_delete: self.delete_fast,
         }
     }
 }

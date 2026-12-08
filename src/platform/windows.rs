@@ -1352,3 +1352,323 @@ pub fn set_launch_at_startup(exe: Option<&Path>) -> Result<(), String> {
         None => reg_delete_value(HKEY_CURRENT_USER, RUN_KEY, Some(RUN_VALUE)),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Built-in delete engine: direct Recycle Bin, programs locking a file
+
+/// SID of the current user ("S-1-5-21-…"), names its Recycle Bin folders.
+fn user_sid() -> Option<String> {
+    use std::sync::OnceLock;
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HLOCAL};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    static SID: OnceLock<Option<String>> = OnceLock::new();
+    SID.get_or_init(|| unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut len = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+        // u64 buffer: TOKEN_USER holds pointers and must be aligned.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(8)];
+        let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), (buf.len() * 8) as u32, &mut len);
+        let _ = CloseHandle(token);
+        got.ok()?;
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut s = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut s).ok()?;
+        let out = s.to_string().ok();
+        let _ = LocalFree(Some(HLOCAL(s.0 as *mut core::ffi::c_void)));
+        out
+    })
+    .clone()
+}
+
+fn reg_get_dword(root: HKEY, subkey: &str, name: &str) -> Option<u32> {
+    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_DWORD};
+    let sub = HSTRING::from(subkey);
+    let name = HSTRING::from(name);
+    unsafe {
+        let mut val: u32 = 0;
+        let mut size: u32 = 4;
+        RegGetValueW(root, &sub, &name, RRF_RT_REG_DWORD, None, Some(&mut val as *mut u32 as *mut core::ffi::c_void), Some(&mut size))
+            .is_ok()
+            .then_some(val)
+    }
+}
+
+/// "Don't move files to the Recycle Bin" for the volume mounted at `root`
+/// (or for everything, by policy).
+fn recycle_bin_disabled(root: &str) -> bool {
+    use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    let policy = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+    if reg_get_dword(HKEY_CURRENT_USER, policy, "NoRecycleFiles") == Some(1)
+        || reg_get_dword(HKEY_LOCAL_MACHINE, policy, "NoRecycleFiles") == Some(1)
+    {
+        return true;
+    }
+    let mut vol = [0u16; 64];
+    if unsafe { GetVolumeNameForVolumeMountPointW(&HSTRING::from(root), &mut vol) }.is_ok() {
+        let v = String::from_utf16_lossy(&vol[..vol.iter().position(|&c| c == 0).unwrap_or(vol.len())]);
+        if let (Some(a), Some(b)) = (v.find('{'), v.find('}')) {
+            let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{}", &v[a..=b]);
+            if reg_get_dword(HKEY_CURRENT_USER, &key, "NukeOnDelete") == Some(1) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Recycle Bin folder of the user on the volume holding `p`, when items can
+/// be moved there directly: local fixed drive, Recycle Bin on, folder made.
+fn recycle_bin_for(p: &Path, sid: &str, cache: &mut std::collections::HashMap<String, Option<PathBuf>>) -> Option<PathBuf> {
+    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+    let mut buf = [0u16; 1024];
+    unsafe { GetVolumePathNameW(&HSTRING::from(p.as_os_str()), &mut buf) }.ok()?;
+    let root = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]);
+    cache
+        .entry(root.to_lowercase())
+        .or_insert_with(|| {
+            // DRIVE_FIXED: removable and network drives have no Recycle Bin.
+            if unsafe { GetDriveTypeW(&HSTRING::from(root.as_str())) } != 3 || recycle_bin_disabled(&root) {
+                return None;
+            }
+            // Made (with its permissions) by Windows the first time something
+            // is recycled on the drive: otherwise let the shell do it.
+            let bin = PathBuf::from(&root).join("$Recycle.Bin").join(sid);
+            bin.is_dir().then_some(bin)
+        })
+        .clone()
+}
+
+fn shell_notify(event: windows::Win32::UI::Shell::SHCNE_ID, path: &Path) {
+    use windows::Win32::UI::Shell::{SHChangeNotify, SHCNF_PATHW};
+    let w = wide(path.as_os_str());
+    unsafe { SHChangeNotify(event, SHCNF_PATHW, Some(w.as_ptr() as *const core::ffi::c_void), None) };
+}
+
+/// Built-in Recycle Bin: moves each item straight into
+/// `X:\$Recycle.Bin\<SID>` as `$R……` with its `$I……` record, as the shell
+/// does, but without walking the whole content first (the shell measures
+/// everything before recycling a folder): a rename, instant even for a huge
+/// folder. The size of folders is written afterwards in the background.
+/// Returns the items to send through the shell (network / removable drive,
+/// Recycle Bin off, …) and the errors of items that are in use.
+pub fn fast_recycle(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
+    use windows::Win32::UI::Shell::{SHCNE_DELETE, SHCNE_RMDIR, SHCNE_UPDATEDIR};
+    let Some(sid) = user_sid() else { return (paths.to_vec(), Vec::new()) };
+    let mut cache = std::collections::HashMap::new();
+    let mut rest = Vec::new();
+    let mut errors = Vec::new();
+    let mut to_size = Vec::new();
+    let mut bins: Vec<PathBuf> = Vec::new();
+    for p in paths {
+        let s = p.to_string_lossy();
+        let Ok(md) = std::fs::symlink_metadata(p) else {
+            rest.push(p.clone());
+            continue;
+        };
+        // \\server\share and verbatim paths: let the shell decide.
+        let bin = if s.starts_with(r"\\") { None } else { recycle_bin_for(p, &sid, &mut cache) };
+        let Some(bin) = bin.filter(|b| !crate::util::path_starts_with(b, p) && !crate::util::path_starts_with(p, b)) else {
+            rest.push(p.clone());
+            continue;
+        };
+        let is_dir = md.is_dir();
+        let ext = if md.is_file() {
+            p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let original: Vec<u16> = p.as_os_str().encode_wide().collect();
+        let when = crate::fs::fastdel::filetime_now();
+        let size = if md.is_file() { md.len() } else { 0 };
+        let mut outcome = None;
+        for _ in 0..32 {
+            let tag = crate::fs::fastdel::random_tag();
+            let r = bin.join(format!("$R{tag}{ext}"));
+            let i = bin.join(format!("$I{tag}{ext}"));
+            if std::fs::symlink_metadata(&r).is_ok() || std::fs::symlink_metadata(&i).is_ok() {
+                continue;
+            }
+            // Record first: a crash in between leaves an empty entry, never
+            // a hidden file without a record.
+            if std::fs::write(&i, crate::fs::fastdel::recycle_info(&original, size, when)).is_err() {
+                break;
+            }
+            outcome = Some(match std::fs::rename(p, &r) {
+                Ok(()) => Ok((r, i)),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&i);
+                    Err(e)
+                }
+            });
+            break;
+        }
+        match outcome {
+            Some(Ok((r, i))) => {
+                shell_notify(if is_dir { SHCNE_RMDIR } else { SHCNE_DELETE }, p);
+                if !bins.contains(&bin) {
+                    bins.push(bin.clone());
+                }
+                if is_dir {
+                    to_size.push((r, i, original, when));
+                }
+            }
+            Some(Err(e)) if crate::fs::fastdel::in_use(&e) => {
+                // Open in a program (the shell would fail too): say which one.
+                // Nobody found (permissions?): let the shell try.
+                let who = locking_processes(p);
+                if who.is_empty() {
+                    rest.push(p.clone());
+                } else {
+                    errors.push(format!("{}: {}\n    {} {}", crate::util::file_name_of(p), e, crate::i18n::t("In use by:"), who.join(", ")));
+                }
+            }
+            _ => rest.push(p.clone()),
+        }
+    }
+    for b in &bins {
+        shell_notify(SHCNE_UPDATEDIR, b);
+    }
+    if !to_size.is_empty() {
+        std::thread::Builder::new()
+            .name("recycle-size".into())
+            .spawn(move || {
+                crate::platform::background_thread_priority();
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                for (r, i, original, when) in to_size {
+                    let (bytes, _, _) = crate::fs::walk::measure(std::slice::from_ref(&r), &cancel, |_, _, _| {});
+                    // Not recreated if the item was restored or purged meanwhile.
+                    if r.exists() {
+                        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).truncate(true).open(&i) {
+                            let _ = std::io::Write::write_all(&mut f, &crate::fs::fastdel::recycle_info(&original, bytes, when));
+                        }
+                    }
+                }
+            })
+            .ok();
+    }
+    (rest, errors)
+}
+
+/// Files of a Recycle Bin item (data `$R…`, record `$I…`) when it can be
+/// purged directly.
+pub fn trash_item_files(item: &trash::TrashItem) -> Option<(PathBuf, PathBuf)> {
+    let r = PathBuf::from(&item.id);
+    let name = r.file_name()?.to_str()?;
+    if !name.get(..2)?.eq_ignore_ascii_case("$R") {
+        return None;
+    }
+    let bin = r.parent()?;
+    if !bin.file_name()?.to_str()?.starts_with("S-1-") || !bin.parent()?.file_name()?.to_str()?.eq_ignore_ascii_case("$Recycle.Bin") {
+        return None;
+    }
+    std::fs::symlink_metadata(&r).ok()?;
+    Some((r.clone(), bin.join(format!("$I{}", &name[2..]))))
+}
+
+/// Tells Explorer (desktop Recycle Bin icon, open windows) that these
+/// folders changed.
+pub fn notify_dirs_changed(dirs: &[PathBuf]) {
+    for d in dirs {
+        shell_notify(windows::Win32::UI::Shell::SHCNE_UPDATEDIR, d);
+    }
+}
+
+/// Programs that have `path` open (Restart Manager), e.g.
+/// "Microsoft Word (WINWORD.EXE, PID 4312)". For a folder, the files inside
+/// are checked (up to a few thousand).
+pub fn locking_processes(path: &Path) -> Vec<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA};
+    use windows::Win32::System::RestartManager::{
+        RmEndSession, RmGetList, RmRegisterResources, RmService, RmStartSession, CCH_RM_SESSION_KEY, RM_PROCESS_INFO,
+    };
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut files = Vec::new();
+    if path.is_dir() {
+        let mut stack = vec![path.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                match e.file_type() {
+                    Ok(t) if t.is_dir() => stack.push(e.path()),
+                    Ok(_) => files.push(e.path()),
+                    Err(_) => {}
+                }
+                if files.len() >= 4000 {
+                    break;
+                }
+            }
+            if files.len() >= 4000 {
+                break;
+            }
+        }
+    } else {
+        files.push(path.to_path_buf());
+    }
+    if files.is_empty() {
+        return Vec::new();
+    }
+    unsafe {
+        let mut session = 0u32;
+        let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+        if RmStartSession(&mut session, None, PWSTR(key.as_mut_ptr())).is_err() {
+            return Vec::new();
+        }
+        let wides: Vec<Vec<u16>> = files.iter().map(|f| wide(f.as_os_str())).collect();
+        let ptrs: Vec<PCWSTR> = wides.iter().map(|w| PCWSTR(w.as_ptr())).collect();
+        let mut out = Vec::new();
+        if RmRegisterResources(session, Some(&ptrs), None, None).is_ok() {
+            let mut needed = 0u32;
+            let mut count = 0u32;
+            let mut reasons = 0u32;
+            let mut infos: Vec<RM_PROCESS_INFO> = Vec::new();
+            let mut r = RmGetList(session, &mut needed, &mut count, None, &mut reasons);
+            if r == ERROR_MORE_DATA {
+                infos.resize(needed as usize, RM_PROCESS_INFO::default());
+                count = needed;
+                r = RmGetList(session, &mut needed, &mut count, Some(infos.as_mut_ptr()), &mut reasons);
+            }
+            if r.is_ok() {
+                for info in infos.iter().take(count as usize) {
+                    let pid = info.Process.dwProcessId;
+                    let text = |w: &[u16]| String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]);
+                    let app = text(&info.strAppName);
+                    let service = text(&info.strServiceShortName);
+                    let mut exe = String::new();
+                    if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                        let mut buf = [0u16; 1024];
+                        let mut len = buf.len() as u32;
+                        if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+                            exe = crate::util::file_name_of(Path::new(&String::from_utf16_lossy(&buf[..len as usize])));
+                        }
+                        let _ = CloseHandle(h);
+                    }
+                    let name = if app.is_empty() { exe.clone() } else { app };
+                    let mut details = Vec::new();
+                    if info.ApplicationType == RmService && !service.is_empty() {
+                        details.push(format!("{} {service}", crate::i18n::t("service")));
+                    }
+                    if !exe.is_empty() && !name.eq_ignore_ascii_case(&exe) {
+                        details.push(exe);
+                    }
+                    if pid == std::process::id() {
+                        details.push(crate::i18n::t("this application").to_string());
+                    }
+                    details.push(format!("PID {pid}"));
+                    let line = format!("{name} ({})", details.join(", "));
+                    if !out.contains(&line) {
+                        out.push(line);
+                    }
+                }
+            }
+        }
+        let _ = RmEndSession(session);
+        out
+    }
+}

@@ -641,6 +641,10 @@ fn copy(app: &mut App, ui: &mut Ui) {
         slider_row(ui, t("Processor cores used"), &mut s.compress_threads, 1..=cores.max(1));
     }
     note(ui, t("ZIP compresses the files of an archive in parallel, one per thread; 7z splits the data into LZMA2 blocks compressed in parallel. Can also be changed in the Compress dialog."));
+
+    group(ui, t("Deletion"));
+    switch(ui, t("Built-in delete engine (faster than Windows)"), &mut s.delete_fast, false);
+    note(ui, t("Recycle Bin: items go straight into the Recycle Bin of their drive, instantly even for a huge folder (Windows first goes through all the content). Permanent delete and emptying the Recycle Bin: several threads, no counting first. Network or removable drives go through Windows. File in use: the error names the program that keeps it open."));
 }
 
 fn slider_row(ui: &mut Ui, label: &str, value: &mut usize, range: std::ops::RangeInclusive<usize>) {

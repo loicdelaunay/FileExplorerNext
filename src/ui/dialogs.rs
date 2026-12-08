@@ -37,9 +37,13 @@ fn title(ui: &mut Ui, icon: Option<icons::Icon>, text: &str) {
 
 fn buttons_right(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     ui.add_space(16.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        f(ui);
+    // In a row: alone, the right-to-left layout takes all the height left
+    // (a dialog whose text wraps grew to the whole window).
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            f(ui);
+        });
     });
 }
 
@@ -85,7 +89,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 });
             }
             Dialog::ConfirmPurge { all } => {
-                ui.set_width(420.0);
+                ui.set_width(460.0);
                 title(ui, Some(icons::ICON_DELETE_FOREVER), if *all { t("Empty Recycle Bin") } else { t("Delete permanently") });
                 let q = if *all {
                     t("Are you sure you want to permanently delete all items in the Recycle Bin?")

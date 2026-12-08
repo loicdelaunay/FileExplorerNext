@@ -359,3 +359,25 @@ pub fn set_launch_at_startup(exe: Option<&Path>) -> Result<(), String> {
         },
     }
 }
+
+/// Built-in Recycle Bin: the freedesktop trash used by the `trash` crate is
+/// already a rename, so everything goes through it.
+pub fn fast_recycle(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
+    (paths.to_vec(), Vec::new())
+}
+
+/// Files of a trash item (data in `files/`, record in `info/…trashinfo`).
+pub fn trash_item_files(item: &trash::TrashItem) -> Option<(PathBuf, PathBuf)> {
+    let info = PathBuf::from(&item.id);
+    let stem = info.file_name()?.to_str()?.strip_suffix(".trashinfo")?;
+    let data = info.parent()?.parent()?.join("files").join(stem);
+    std::fs::symlink_metadata(&data).ok()?;
+    Some((data, info))
+}
+
+pub fn notify_dirs_changed(_dirs: &[PathBuf]) {}
+
+/// Programs holding a file open (only Windows refuses to delete them).
+pub fn locking_processes(_path: &Path) -> Vec<String> {
+    Vec::new()
+}

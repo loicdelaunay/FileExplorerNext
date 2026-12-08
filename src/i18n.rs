@@ -606,4 +606,12 @@ const FR: &[(&str, &str)] = &[
     ("This copy will stop (nothing has been copied yet) and the selected items will be written as a single ZIP file in:", "Cette copie va s'arrêter (rien n'a encore été copié) et les éléments sélectionnés seront écrits dans un seul fichier ZIP dans :"),
     ("items found", "éléments trouvés"),
     ("More options", "Plus d'options"),
+    ("Built-in delete engine (faster than Windows)", "Moteur de suppression intégré (plus rapide que Windows)"),
+    ("Deletion", "Suppression"),
+    ("Deletion complete", "Suppression terminée"),
+    ("In use by:", "Utilisé par :"),
+    ("Recycle Bin: items go straight into the Recycle Bin of their drive, instantly even for a huge folder (Windows first goes through all the content). Permanent delete and emptying the Recycle Bin: several threads, no counting first. Network or removable drives go through Windows. File in use: the error names the program that keeps it open.", "Corbeille : les éléments vont directement dans la Corbeille de leur disque, instantanément même pour un dossier énorme (Windows parcourt d'abord tout le contenu). Suppression définitive et vidage de la Corbeille : plusieurs threads, sans comptage préalable. Lecteurs réseau ou amovibles : via Windows. Fichier utilisé : l'erreur indique le programme qui le garde ouvert."),
+    ("items deleted", "éléments supprimés"),
+    ("service", "service"),
+    ("this application", "cette application"),
 ];

@@ -1,6 +1,15 @@
-**File Explorer Next 0.9.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.10.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
 
 Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.10.0
+
+- **Moteur de suppression intégré** (Options → Copie → Suppression, activé par défaut), plus rapide que celui de Windows :
+  - **Corbeille** : l'élément est déplacé directement dans la Corbeille de son disque (`$Recycle.Bin`, avec la fiche que Windows y range), un simple renommage : instantané même pour un dossier de centaines de milliers de fichiers, là où Windows parcourt d'abord tout le contenu. Les éléments restent visibles et restaurables dans la Corbeille de Windows comme dans l'application, Ctrl+Z fonctionne.
+  - **Suppression définitive** (Maj+Suppr) et **vidage de la Corbeille** : plusieurs threads suppriment les fichiers pendant le parcours des dossiers, sans les compter avant ; la carte affiche le nombre d'éléments supprimés en direct. Les fichiers en lecture seule sont supprimés aussi ; les liens (raccourcis de dossier, jonctions) sont supprimés sans toucher à leur cible.
+  - Lecteurs réseau ou amovibles et Corbeille désactivée : la suppression passe par Windows comme avant. Option désactivée : comportement d'avant.
+- **Fichier bloqué** : quand un fichier ou un dossier ne peut pas être supprimé parce qu'il est ouvert, l'erreur indique quel programme ou service le garde ouvert, par exemple *Utilisé par : Microsoft Word (WINWORD.EXE, PID 4312)*.
+- Correction : certaines fenêtres de confirmation (par exemple *Supprimer définitivement* dans la Corbeille) prenaient toute la hauteur de la fenêtre avec un grand vide.
 
 ## Nouveautés de la 0.9.0
 
