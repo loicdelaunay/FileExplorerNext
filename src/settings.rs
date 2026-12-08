@@ -20,6 +20,20 @@ pub enum StartPage {
     ThisPc,
 }
 
+/// Graphics card used to draw the window (needs a restart).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GpuMode {
+    /// The system's choice (Windows: Settings > Display > Graphics).
+    #[default]
+    Auto,
+    /// Integrated GPU first.
+    LowPower,
+    /// Dedicated GPU first.
+    HighPerformance,
+    /// The GPU named in `gpu_name` (automatic if it is gone).
+    Named,
+}
+
 /// Which engine performs copies and moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopyEngine {
@@ -162,6 +176,9 @@ pub struct Settings {
     pub compress_threads: usize,
     pub compress_solid: bool,
     pub compress_encrypt_names: bool,
+    // --- Graphics card ---
+    pub gpu_mode: GpuMode,
+    pub gpu_name: String,
     // --- Updates (GitHub releases) ---
     pub update_check: bool,
     pub update_prereleases: bool,
@@ -245,6 +262,8 @@ impl Default for Settings {
             compress_encrypt_names: true,
             update_check: true,
             update_prereleases: true,
+            gpu_mode: GpuMode::Auto,
+            gpu_name: String::new(),
             update_skipped: String::new(),
             update_last_check: 0,
             search_content: false,
@@ -385,6 +404,8 @@ impl Settings {
                 self.update_check = d.update_check;
                 self.update_prereleases = d.update_prereleases;
                 self.update_skipped = d.update_skipped;
+                self.gpu_mode = d.gpu_mode;
+                self.gpu_name = d.gpu_name;
             }
         }
     }

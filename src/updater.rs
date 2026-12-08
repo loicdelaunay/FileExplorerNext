@@ -330,9 +330,10 @@ pub fn cleanup() {
 
 /// Starts the updated exe (the caller then closes this window).
 pub fn restart(exe: &Path) -> Result<(), String> {
-    // New process: the old one (still resident for a moment) must not get the launch.
+    // The old process (still there for a moment) must not get the launch;
+    // the new one becomes the resident instance.
     std::process::Command::new(exe)
-        .arg(crate::instance::ARG_NEW_PROCESS)
+        .arg(crate::instance::ARG_RESTART)
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())

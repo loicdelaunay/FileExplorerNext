@@ -27,6 +27,7 @@ mod compress;
 mod deepsearch;
 mod pdf;
 mod folderthumbs;
+mod gpu;
 mod instance;
 mod thumbs;
 mod updater;
@@ -274,11 +275,12 @@ fn main() -> eframe::Result {
     // Single instance: hand the launch to the resident instance (instant).
     let new_process = args.iter().any(|a| a == instance::ARG_NEW_PROCESS);
     let background = args.iter().any(|a| a == instance::ARG_BACKGROUND);
+    let restart = args.iter().any(|a| a == instance::ARG_RESTART);
     let args: Vec<std::ffi::OsString> = args
         .into_iter()
-        .filter(|a| a != instance::ARG_NEW_PROCESS && a != instance::ARG_BACKGROUND)
+        .filter(|a| a != instance::ARG_NEW_PROCESS && a != instance::ARG_BACKGROUND && a != instance::ARG_RESTART)
         .collect();
-    if !new_process {
+    if !new_process && !restart {
         let rest: Vec<String> = args.iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
         // `--background` (startup) only checks that one is running.
         if instance::forward(&rest, !background) {
@@ -307,6 +309,9 @@ fn main() -> eframe::Result {
         centered: true,
         persist_window: false,
         clipboard_shortcuts: false,
+        // Graphics card chosen in Options > Advanced (automatic by default).
+        #[cfg(feature = "wgpu")]
+        wgpu_options: gpu::wgpu_options(s.gpu_mode, s.gpu_name.clone()),
         ..Default::default()
     };
     if !new_process {

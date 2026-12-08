@@ -1,6 +1,17 @@
-**File Explorer Next 0.10.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.11.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
 
 Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.11.0
+
+- **Choix de la carte graphique** (Options → Avancé → *Carte graphique*) :
+  - *Automatique* (par défaut) : la carte choisie par le système — sous Windows, celle réglée dans Paramètres → Système → Écran → Graphiques pour l'application (sur un portable, en général la carte intégrée, plus économe) ;
+  - *Économie d'énergie* (carte intégrée en priorité) ou *Hautes performances* (carte dédiée en priorité) ;
+  - ou une carte précise parmi celles détectées (nom, type intégrée / dédiée / logicielle, API Vulkan, DirectX 12, OpenGL).
+  
+  La carte réellement utilisée est affichée. Le changement s'applique au redémarrage : bouton *Redémarrer maintenant* (désactivé pendant un transfert). Si la carte choisie n'est plus disponible, le choix automatique est utilisé, l'application démarre toujours.
+- Avant, l'application demandait toujours la carte la plus performante ; *Automatique* suit maintenant le choix du système.
+- Après une mise à jour ou un redémarrage, la nouvelle fenêtre reprend le rôle d'instance résidente (ouverture instantanée), comme au démarrage normal.
 
 ## Nouveautés de la 0.10.0
 

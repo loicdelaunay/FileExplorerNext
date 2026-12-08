@@ -97,7 +97,7 @@ système et la variable `HTTPS_PROXY` si elle est définie.
   - *Navigation* : volet de navigation, favoris, développer jusqu'au dossier ouvert ;
   - *Recherche* : utilisation de l'index, inclusion des répertoires système, emplacements indexés ;
   - *Apparence* : thème clair / sombre / système, couleur d'accent (dont celle de Windows), langue (français / anglais, détection automatique), échelle, **rendu du texte** : *Système* (par défaut : suit Windows, ClearType et son contraste), *ClearType* (net, aligné sur les pixels, un peu plus foncé), *Lissé*, *Net (pixel perfect)*, *Sans hinting* ;
-  - *Avancé* : base de données, vidage du cache de miniatures.
+  - *Avancé* : mises à jour, **carte graphique** utilisée pour l'affichage (*Automatique* par défaut : le choix du système, qui suit Paramètres → Système → Écran → Graphiques de Windows ; *Économie d'énergie* = carte intégrée ; *Hautes performances* = carte dédiée ; ou une carte précise de la liste, avec ses API Vulkan / DirectX 12 / OpenGL ; carte utilisée affichée ; bouton *Redémarrer maintenant* pour l'appliquer), base de données, vidage du cache de miniatures.
 
 Raccourcis complets : menu « … » → *Raccourcis clavier*.
 

@@ -18,6 +18,9 @@ use std::time::Duration;
 
 pub const ARG_NEW_PROCESS: &str = "--new-process";
 pub const ARG_BACKGROUND: &str = "--background";
+/// Started by the instance that is closing (update, restart): no forwarding,
+/// becomes the resident instance in its place.
+pub const ARG_RESTART: &str = "--restart";
 
 static SERVING: AtomicBool = AtomicBool::new(false);
 

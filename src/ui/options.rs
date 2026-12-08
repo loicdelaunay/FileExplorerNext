@@ -707,6 +707,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
 fn advanced(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
     updates(app, ui);
+    graphics(app, ui);
     group(ui, t("Database"));
     let db_path = crate::db::path().map(|p| p.display().to_string()).unwrap_or_default();
     path_note(ui, &format!("{} ({})", db_path, util::format_size(crate::db::db_file_size())));
@@ -720,6 +721,69 @@ fn advanced(app: &mut App, ui: &mut Ui) {
     }
     group(ui, t("About"));
     note(ui, &format!("File Explorer Next {}", env!("CARGO_PKG_VERSION")));
+}
+
+/// Graphics card used to draw the window (applies after a restart).
+fn graphics(app: &mut App, ui: &mut Ui) {
+    use crate::gpu::Kind;
+    use crate::settings::GpuMode;
+    let p = app.pal;
+    group(ui, t("Graphics card"));
+    if !cfg!(feature = "wgpu") {
+        note(ui, t("This build draws with OpenGL: the graphics card is chosen by the system."));
+        return;
+    }
+    let adapters = crate::gpu::adapters();
+    let s = &mut app.s;
+    let modes = [
+        (GpuMode::Auto, t("Automatic (chosen by the system)")),
+        (GpuMode::LowPower, t("Power saving (integrated graphics card)")),
+        (GpuMode::HighPerformance, t("High performance (dedicated graphics card)")),
+    ];
+    for (mode, label) in modes {
+        if radio(ui, s.gpu_mode == mode, label, true) {
+            s.gpu_mode = mode;
+        }
+    }
+    for g in &adapters {
+        let kind = match g.kind {
+            Kind::Dedicated => t("dedicated"),
+            Kind::Integrated => t("integrated"),
+            Kind::Software => t("software, without graphics card"),
+            Kind::Virtual => t("virtual"),
+            Kind::Other => "",
+        };
+        let mut label = g.name.clone();
+        if !kind.is_empty() {
+            label = format!("{label} · {kind}");
+        }
+        label = format!("{label} · {}", g.backends.join(", "));
+        if radio(ui, s.gpu_mode == GpuMode::Named && s.gpu_name == g.name, &label, true) {
+            s.gpu_mode = GpuMode::Named;
+            s.gpu_name = g.name.clone();
+        }
+    }
+    if s.gpu_mode == GpuMode::Named && !adapters.iter().any(|g| g.name == s.gpu_name) {
+        // Chosen card no longer there (driver, removed eGPU): automatic.
+        radio(ui, true, &format!("{} · {}", s.gpu_name, t("not found, automatic choice")), false);
+    }
+    if let Some((name, backend)) = crate::gpu::in_use() {
+        note(ui, &format!("{} {name} ({backend})", t("In use:")));
+    }
+    note(ui, t("Automatic follows the system's choice (Windows: Settings > System > Display > Graphics). Takes effect after a restart."));
+    if crate::gpu::needs_restart(s.gpu_mode, &s.gpu_name) {
+        let busy = crate::fs::ops::active().iter().any(|o| !o.lock().finished);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(t("Restart to use this graphics card.")).color(p.primary));
+            ui.add_space(8.0);
+            let resp = widgets::pill_button(ui, Some(icons::ICON_RESTART_ALT), t("Restart now"), false, !busy, widgets::Variant::Tonal);
+            let resp = if busy { resp.on_disabled_hover_text(t("Wait for the transfers in progress to finish.")) } else { resp };
+            if resp.clicked() {
+                app.cmds.push(Cmd::Restart);
+            }
+        });
+    }
 }
 
 /// Updates from the GitHub releases.

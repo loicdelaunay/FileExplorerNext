@@ -195,6 +195,8 @@ pub enum Cmd {
     StopSearch,
     /// Exit for real (not just hide in the background).
     Quit,
+    /// Restart the application (an option that applies at startup changed).
+    Restart,
     /// Start with Windows (in the background) or not.
     LaunchAtStartup(bool),
     /// Make this app the default file manager (`set`) or restore Explorer;
@@ -1738,6 +1740,24 @@ impl App {
             Cmd::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Cmd::Restart => {
+                if !self.restarting {
+                    self.restarting = true;
+                    self.quitting = true;
+                    self.save_settings();
+                    crate::fs::ops::release_jobs_on_exit();
+                    db::flush();
+                    let res = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| crate::updater::restart(&exe));
+                    match res {
+                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => {
+                            self.restarting = false;
+                            self.quitting = false;
+                            self.error(t("Restart"), e);
+                        }
+                    }
+                }
             }
             Cmd::LaunchAtStartup(on) => {
                 let res = if on {

@@ -1,6 +1,6 @@
 [package]
 name = "file-explorer-next"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "A fast, modern (Material Design) clone of the Windows File Explorer, written in Rust"
 license = "MIT"
