@@ -4,6 +4,7 @@
 use crate::model::{FileEntry, Location, SortColumn, SortSpec, ViewMode};
 use crate::util::natural_cmp;
 use rayon::prelude::*;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -27,6 +28,25 @@ pub struct LayoutInfo {
     pub column_major: bool,
 }
 
+/// Totals of the selection, computed once per change (not per frame).
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct SelSummary {
+    pub files: usize,
+    /// Bytes of the selected files.
+    pub size: u64,
+    /// Entries at the first selected positions (display order).
+    pub first: [Option<u32>; 3],
+}
+
+#[derive(Default)]
+struct SelCache {
+    summary: Option<(u64, SelSummary)>,
+    entries: Option<(u64, Arc<Vec<FileEntry>>)>,
+}
+
+/// What a sorted order depends on: entries revision, sort, folders first.
+type OrderKey = (u64, SortColumn, bool, bool);
+
 pub struct Marquee {
     pub start: egui::Pos2,
     pub cur: egui::Pos2,
@@ -44,6 +64,13 @@ pub struct Tab {
     pub pos_of: Vec<u32>,
     pub sel: Vec<bool>,
     pub sel_count: usize,
+    /// Changes with every selection / view change (keys `sel_cache`).
+    sel_rev: u64,
+    sel_cache: RefCell<SelCache>,
+    /// Changes with every change of `entries` (keys `order`).
+    entries_rev: u64,
+    /// All entries sorted: filtering again does not sort again.
+    order: Option<(OrderKey, Vec<u32>)>,
     pub anchor: Option<u32>,
     pub focus: Option<u32>,
     pub trash: Vec<trash::TrashItem>,
@@ -97,6 +124,10 @@ impl Tab {
             pos_of: Vec::new(),
             sel: Vec::new(),
             sel_count: 0,
+            sel_rev: 0,
+            sel_cache: RefCell::default(),
+            entries_rev: 0,
+            order: None,
             anchor: None,
             focus: None,
             trash: Vec::new(),
@@ -143,6 +174,9 @@ impl Tab {
         self.pos_of.clear();
         self.sel.clear();
         self.sel_count = 0;
+        self.selection_changed();
+        self.entries_changed();
+        self.order = None;
         self.anchor = None;
         self.focus = None;
         self.trash.clear();
@@ -160,7 +194,18 @@ impl Tab {
     pub fn append(&mut self, mut batch: Vec<FileEntry>) {
         self.sel.extend(std::iter::repeat_n(false, batch.len()));
         self.entries.append(&mut batch);
+        self.entries_changed();
         self.view_dirty = true;
+    }
+
+    /// To call after `entries` was modified: they are sorted again.
+    pub fn entries_changed(&mut self) {
+        self.entries_rev += 1;
+    }
+
+    /// To call after `sel` was modified directly.
+    pub fn selection_changed(&mut self) {
+        self.sel_rev += 1;
     }
 
     /// Replaces all entries, keeping selection/focus by path.
@@ -170,6 +215,8 @@ impl Tab {
         let anchor = self.anchor.and_then(|f| self.entries.get(f as usize)).map(|e| e.path.clone());
         let rename_path = self.rename.as_ref().map(|r| r.path.clone());
         self.entries = new;
+        self.entries_changed();
+        self.selection_changed();
         self.sel = self.entries.iter().map(|e| selected.contains(&e.path)).collect();
         self.sel_count = self.sel.iter().filter(|s| **s).count();
         let find = |p: &Option<PathBuf>, entries: &[FileEntry]| {
@@ -200,14 +247,12 @@ impl Tab {
             .map(crate::search::Matcher::parse)
             .filter(|m| !m.is_empty());
         let show_protected = crate::model::show_protected_os();
-        let mut v: Vec<u32> = (0..entries.len() as u32)
-            .filter(|&i| {
-                let e = &entries[i as usize];
-                (show_hidden || !e.is_hidden())
-                    && (show_protected || !e.is_protected())
-                    && finder.as_ref().is_none_or(|m| m.matches(&e.name.to_lowercase(), e.is_dir))
-            })
-            .collect();
+        let keep = |&i: &u32| {
+            let e = &entries[i as usize];
+            (show_hidden || !e.is_hidden())
+                && (show_protected || !e.is_protected())
+                && finder.as_ref().is_none_or(|m| m.matches(&e.name.to_lowercase(), e.is_dir))
+        };
         let col = self.sort.column;
         let asc = self.sort.ascending;
         let type_keys: Option<HashMap<&str, String>> = if col == SortColumn::Type {
@@ -258,11 +303,25 @@ impl Tab {
                 o.reverse()
             }
         };
-        if v.len() > 4000 {
-            v.par_sort_by(cmp);
+        let key: OrderKey = (self.entries_rev, col, asc, folders_first);
+        let order = match self.order.take() {
+            Some((k, o)) if k == key && o.len() == entries.len() => o,
+            _ => {
+                let mut o: Vec<u32> = (0..entries.len() as u32).collect();
+                if o.len() > 4000 {
+                    o.par_sort_by(cmp);
+                } else {
+                    o.sort_by(cmp);
+                }
+                o
+            }
+        };
+        let v: Vec<u32> = if order.len() > 4000 {
+            order.par_iter().copied().filter(keep).collect()
         } else {
-            v.sort_by(cmp);
-        }
+            order.iter().copied().filter(keep).collect()
+        };
+        self.order = Some((key, order));
         let mut pos_of = vec![NONE; entries.len()];
         for (pos, &i) in v.iter().enumerate() {
             pos_of[i as usize] = pos as u32;
@@ -276,6 +335,7 @@ impl Tab {
         self.sel_count = self.sel.iter().filter(|s| **s).count();
         self.view = v;
         self.pos_of = pos_of;
+        self.selection_changed();
         self.view_dirty = false;
         self.last_rebuild = Instant::now();
     }
@@ -295,6 +355,45 @@ impl Tab {
             .collect()
     }
 
+    /// Totals of the selection (cached until it changes).
+    pub fn sel_summary(&self) -> SelSummary {
+        if self.sel_count == 0 {
+            return SelSummary::default();
+        }
+        let mut cache = self.sel_cache.borrow_mut();
+        if let Some((rev, s)) = &cache.summary {
+            if *rev == self.sel_rev {
+                return *s;
+            }
+        }
+        let mut s = SelSummary::default();
+        for (n, &i) in self.view.iter().filter(|&&i| self.sel[i as usize]).enumerate() {
+            let e = &self.entries[i as usize];
+            if !e.is_dir {
+                s.files += 1;
+                s.size += e.size;
+            }
+            if n < s.first.len() {
+                s.first[n] = Some(i);
+            }
+        }
+        cache.summary = Some((self.sel_rev, s));
+        s
+    }
+
+    /// Selected entries for a menu shown during many frames (cloned once).
+    pub fn selected_shared(&self) -> Arc<Vec<FileEntry>> {
+        let mut cache = self.sel_cache.borrow_mut();
+        if let Some((rev, v)) = &cache.entries {
+            if *rev == self.sel_rev {
+                return v.clone();
+            }
+        }
+        let v: Arc<Vec<FileEntry>> = Arc::new(self.selected_entries().into_iter().cloned().collect());
+        cache.entries = Some((self.sel_rev, v.clone()));
+        v
+    }
+
     pub fn selected_entries(&self) -> Vec<&FileEntry> {
         self.selected_indices()
             .into_iter()
@@ -308,7 +407,7 @@ impl Tab {
 
     pub fn single_selected(&self) -> Option<&FileEntry> {
         if self.sel_count == 1 {
-            self.selected_entries().into_iter().next()
+            self.sel_summary().first[0].and_then(|i| self.entries.get(i as usize))
         } else {
             None
         }
@@ -318,6 +417,7 @@ impl Tab {
         if self.sel_count > 0 {
             self.sel.iter_mut().for_each(|s| *s = false);
             self.sel_count = 0;
+            self.selection_changed();
         }
     }
 
@@ -325,6 +425,7 @@ impl Tab {
         if let Some(s) = self.sel.get_mut(idx as usize) {
             if *s != on {
                 *s = on;
+                self.sel_rev += 1;
                 if on {
                     self.sel_count += 1;
                 } else {
@@ -353,12 +454,14 @@ impl Tab {
             self.sel[i as usize] = true;
         }
         self.sel_count = self.view.len();
+        self.selection_changed();
     }
 
     pub fn invert_selection(&mut self) {
         for &i in &self.view {
             self.sel[i as usize] = !self.sel[i as usize];
         }
+        self.selection_changed();
         self.sel_count = self.sel.iter().filter(|s| **s).count();
     }
 
@@ -477,5 +580,57 @@ impl Tab {
         if let Some(p) = found {
             self.move_focus_to(p, false, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, size: u64, is_dir: bool) -> FileEntry {
+        FileEntry {
+            name: name.into(),
+            ext: crate::util::ext_of(name).into_boxed_str(),
+            path: PathBuf::from("/d").join(name),
+            is_dir,
+            size,
+            modified: 0,
+            created: 0,
+            attrs: 0,
+            extra: None,
+        }
+    }
+
+    fn names(t: &Tab) -> Vec<&str> {
+        t.view.iter().map(|&i| &*t.entries[i as usize].name).collect()
+    }
+
+    #[test]
+    fn filter_keeps_order_and_summary_follows_selection() {
+        let mut t = Tab::new(1, Location::Home);
+        t.append(vec![entry("b10.txt", 10, false), entry("a.txt", 1, false), entry("b2.txt", 2, false), entry("dir", 0, true)]);
+        t.rebuild_view(false);
+        assert_eq!(names(&t), ["dir", "a.txt", "b2.txt", "b10.txt"]);
+        t.find = Some("b".into());
+        t.rebuild_view(false);
+        assert_eq!(names(&t), ["b2.txt", "b10.txt"]);
+        t.find = None;
+        // New entries are sorted in, a sort change is applied.
+        t.append(vec![entry("b3.txt", 3, false)]);
+        t.rebuild_view(false);
+        assert_eq!(names(&t), ["dir", "a.txt", "b2.txt", "b3.txt", "b10.txt"]);
+        t.sort.ascending = false;
+        t.rebuild_view(false);
+        assert_eq!(names(&t), ["b10.txt", "b3.txt", "b2.txt", "a.txt", "dir"]);
+
+        assert_eq!(t.sel_summary(), SelSummary::default());
+        t.select_all();
+        let s = t.sel_summary();
+        assert_eq!((s.files, s.size), (4, 16));
+        assert_eq!(t.selected_shared().len(), 5);
+        t.select_only(1);
+        assert_eq!(t.sel_summary().size, 1);
+        assert_eq!(t.single_selected().map(|e| &*e.name), Some("a.txt"));
+        assert_eq!(t.selected_shared().len(), 1);
     }
 }

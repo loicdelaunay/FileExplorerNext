@@ -156,7 +156,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     if !pr.finished {
         for c in pr.current.iter().take(MAX_CURRENT) {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-            let is_dir = std::path::Path::new(c).is_dir();
+            let is_dir = crate::fs::probe::kind(std::path::Path::new(c)) == Some(crate::fs::probe::Kind::Dir);
             let icon = if is_dir { icons::ICON_FOLDER_OPEN } else { icons::ICON_DESCRIPTION };
             icons::paint(ui.painter(), pos2(r.min.x + 8.0, r.center().y), icon, 14.0, if is_dir { p.folder } else { p.on_surface_variant });
             let g = widgets::elided(ui, c, theme::body(11.5), p.on_surface_variant, r.width() - 24.0, 1);

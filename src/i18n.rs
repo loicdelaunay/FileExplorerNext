@@ -630,4 +630,12 @@ const FR: &[(&str, &str)] = &[
     ("not found, automatic choice", "introuvable, choix automatique"),
     ("software, without graphics card", "logiciel, sans carte graphique"),
     ("virtual", "virtuelle"),
+    ("Cannot undo, the folder now has another item named", "Annulation impossible, le dossier contient maintenant un autre élément nommé"),
+    ("Clear the log", "Effacer le journal"),
+    ("Error log", "Journal des erreurs"),
+    ("Internal error: the operation was stopped. Details in Options > Advanced.", "Erreur interne : l'opération a été arrêtée. Détails dans Options > Avancé."),
+    ("No internal error recorded.", "Aucune erreur interne enregistrée."),
+    ("Open the log", "Ouvrir le journal"),
+    ("The application closed on an error last time: see Options > Advanced > Error log.", "L'application s'est fermée sur une erreur la dernière fois : voir Options > Avancé > Journal des erreurs."),
+    ("The new text was kept in:", "Le nouveau texte a été conservé dans :"),
 ];

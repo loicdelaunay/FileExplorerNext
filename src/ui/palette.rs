@@ -431,6 +431,7 @@ fn rebuild(app: &mut App) {
     let query = ps.query.clone();
     let q = query.trim().to_lowercase();
     let mut local: Vec<Item> = Vec::new();
+    let mut typed_path: Option<PathBuf> = None;
 
     if let Some(cq) = q.strip_prefix('>') {
         let cq = cq.trim();
@@ -473,16 +474,7 @@ fn rebuild(app: &mut App) {
         let looks_like_path = q.contains('\\') || q.contains('/') || q.starts_with('~') || q.starts_with('%') || (q.len() >= 2 && q.as_bytes()[1] == b':');
         if looks_like_path {
             let path = util::expand_user_path(query.trim());
-            if path.exists() {
-                local.push(Item {
-                    icon: icons::ICON_ARROW_FORWARD,
-                    color: Some(app.pal.primary),
-                    title: format!("{} {}", t("Go to"), path.display()),
-                    subtitle: String::new(),
-                    kind: t("Location"),
-                    action: Action::Open(path),
-                });
-            }
+            typed_path = Some(path);
         }
         // Deep search in the current folder.
         if matches!(app.tab().loc.search_root(), Location::Folder(_)) {
@@ -523,6 +515,18 @@ fn rebuild(app: &mut App) {
     ps.sel = ps.sel.min(ps.len().saturating_sub(1));
     let req = REQ.fetch_add(1, Ordering::Relaxed);
     ps.req = req;
+    // Checked in the background: a partial server name can take seconds to
+    // fail, at each keystroke.
+    if let Some(path) = typed_path {
+        std::thread::Builder::new()
+            .name("quick-path".into())
+            .spawn(move || {
+                if path.exists() {
+                    emit(AppEvent::QuickPath { req, path });
+                }
+            })
+            .ok();
+    }
     if !q.is_empty() && !q.starts_with('>') {
         std::thread::Builder::new()
             .name("quick-search".into())
@@ -531,6 +535,26 @@ fn rebuild(app: &mut App) {
                 emit(AppEvent::Quick { req, entries });
             })
             .ok();
+    }
+}
+
+/// The typed path exists: "Go to" comes first.
+pub fn on_path(app: &mut App, req: u64, path: PathBuf) {
+    let color = app.pal.primary;
+    let Some(ps) = app.palette.as_mut().filter(|ps| ps.req == req) else { return };
+    ps.local.insert(
+        0,
+        Item {
+            icon: icons::ICON_ARROW_FORWARD,
+            color: Some(color),
+            title: format!("{} {}", t("Go to"), path.display()),
+            subtitle: String::new(),
+            kind: t("Location"),
+            action: Action::Open(path),
+        },
+    );
+    if ps.sel > 0 {
+        ps.sel += 1; // keep the item chosen with the arrows
     }
 }
 

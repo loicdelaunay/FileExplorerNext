@@ -70,7 +70,8 @@ pub fn request(path: PathBuf, ext: String, size: u64, offline: bool, page: usize
                     None => PreviewData::Unsupported { dims: None },
                 }
             } else {
-                load(&path, &ext, size, page, res)
+                // A decoder that panics on a corrupt file only fails its preview.
+                crate::crash::guard(|| Some(load(&path, &ext, size, page, res))).unwrap_or(PreviewData::Unsupported { dims: None })
             };
             if LATEST.load(Ordering::Relaxed) != req {
                 return;

@@ -19,6 +19,8 @@ use std::sync::OnceLock;
 
 pub const THUMB_SIZE: u32 = 256;
 const MEMORY_BUDGET: usize = 400 * 1024 * 1024;
+/// Remembered thumbnails above which the failed ones are forgotten.
+const MAX_SLOTS: usize = 20_000;
 const MAX_PENDING: usize = 4000;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -227,6 +229,13 @@ pub fn get_sized(e: &FileEntry, system_icons: bool, px: u32, thumb: bool) -> Opt
 pub fn begin_frame() {
     let inn = inner();
     let frame = inn.frame.fetch_add(1, Ordering::Relaxed) + 1;
+    // Failed ones take no texture memory but must not pile up.
+    if frame % 1024 == 0 {
+        let mut slots = inn.slots.lock();
+        if slots.len() > MAX_SLOTS {
+            slots.retain(|_, s| !matches!(s.state, SlotState::Failed) || s.last_used + 2 >= frame);
+        }
+    }
     if inn.bytes.load(Ordering::Relaxed) as usize > MEMORY_BUDGET {
         let mut slots = inn.slots.lock();
         let mut ready: Vec<(ThumbKey, u64, usize)> = slots
@@ -260,13 +269,16 @@ pub fn new_generation() {
     }
 }
 
-/// Forgets a file's thumbnail (after it changed on disk).
-pub fn invalidate(path: &std::path::Path) {
+/// Forgets the thumbnails of files that changed on disk.
+pub fn invalidate(paths: &std::collections::HashSet<std::path::PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
     let inn = inner();
     let mut slots = inn.slots.lock();
     let keys: Vec<ThumbKey> = slots
         .keys()
-        .filter(|k| matches!(k, ThumbKey::File(p) | ThumbKey::Icon(p, _) if p == path))
+        .filter(|k| matches!(k, ThumbKey::File(p) | ThumbKey::Icon(p, _) if paths.contains(p)))
         .cloned()
         .collect();
     for k in keys {
@@ -303,7 +315,8 @@ fn worker() {
             continue;
         }
         let t0 = std::time::Instant::now();
-        let img = produce(&job);
+        // A decoder that panics on a corrupt file only fails that file.
+        let img = crate::crash::guard(|| produce(&job));
         if timing_enabled() {
             eprintln!("thumb {:?} in {:?}", job.path.file_name().unwrap_or_default(), t0.elapsed());
         }

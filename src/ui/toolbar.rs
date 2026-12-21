@@ -260,11 +260,14 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
 fn subfolder_menu(app: &mut App, ui: &mut Ui, loc: &Location) {
     widgets::menu_frame(ui, 240.0);
     let dirs: Vec<(String, Location)> = match loc {
-        Location::Folder(p) => crate::fs::listing::list_subdirs(p, app.s.show_hidden)
-            .into_iter()
-            .take(500)
-            .map(|d| (util::file_name_of(&d), Location::Folder(d)))
-            .collect(),
+        // Read in the background: this runs at every frame while open.
+        Location::Folder(p) => match crate::fs::probe::subdirs(p, app.s.show_hidden) {
+            Some(d) => d.iter().take(500).map(|d| (util::file_name_of(d), Location::Folder(d.clone()))).collect(),
+            None => {
+                widgets::menu_item(ui, None, "…", None, false);
+                return;
+            }
+        },
         Location::ThisPc => app
             .drives
             .iter()
@@ -371,17 +374,9 @@ fn go_to_typed(app: &mut App, text: &str) {
         app.cmds.push(Cmd::Navigate(l));
         return;
     }
+    // Checked in the background (a dead share takes seconds to fail).
     let path = util::expand_user_path(trimmed);
-    if path.is_dir() {
-        app.cmds.push(Cmd::Navigate(Location::Folder(path)));
-    } else if path.is_file() {
-        app.cmds.push(Cmd::OpenPath(path));
-    } else {
-        app.error(
-            t("Location is not available"),
-            format!("{} \"{}\".", t("Could not find"), trimmed),
-        );
-    }
+    app.check_and_open(ti, path, Some(trimmed.to_string()));
 }
 
 fn suggestions(text: &str, show_hidden: bool) -> Vec<String> {
@@ -398,15 +393,12 @@ fn suggestions(text: &str, show_hidden: bool) -> Vec<String> {
             _ => return Vec::new(),
         }
     };
-    if !dir.is_dir() {
+    // Read in the background: this runs at every frame while typing.
+    let Some(dirs) = crate::fs::probe::subdirs(&dir, show_hidden) else {
         return Vec::new();
-    }
-    crate::fs::listing::list_subdirs(&dir, show_hidden)
-        .into_iter()
-        .filter(|d| {
-            util::file_name_of(d).to_lowercase().starts_with(&prefix)
-                && !(prefix.is_empty() && false)
-        })
+    };
+    dirs.iter()
+        .filter(|d| util::file_name_of(d).to_lowercase().starts_with(&prefix))
         .filter(|d| !util::paths_equal(d, &path))
         .take(12)
         .map(|d| d.to_string_lossy().into_owned())

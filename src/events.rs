@@ -49,13 +49,34 @@ pub enum AppEvent {
         from_index: bool,
     },
     DirChanged(PathBuf),
+    /// A path to open (typed, palette, favorite...) was checked: `is_dir` is
+    /// `None` when it does not exist.
+    PathChecked {
+        tab: u64,
+        /// Location shown when it was asked (ignored if the user moved on).
+        from: crate::model::Location,
+        /// Text typed in the address bar, if any.
+        typed: Option<String>,
+        path: PathBuf,
+        is_dir: Option<bool>,
+    },
+    /// The path typed in the Ctrl+K palette exists.
+    QuickPath {
+        req: u64,
+        path: PathBuf,
+    },
+    /// A file was handed to its application (or not).
+    FileOpened {
+        path: PathBuf,
+        error: Option<String>,
+    },
     /// Another launch handed over its command line (single instance).
     Activate(Vec<String>),
     /// A copy was cancelled; these top-level items were already copied.
     CopyCancelled(Vec<PathBuf>),
     TreeChildren {
         path: PathBuf,
-        dirs: Vec<PathBuf>,
+        dirs: Arc<Vec<PathBuf>>,
     },
     Drives(Vec<DriveInfo>),
     OpFinished {

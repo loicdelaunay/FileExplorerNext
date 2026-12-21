@@ -9,7 +9,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
@@ -211,7 +211,11 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
         let ok = (|| -> windows::core::Result<()> {
             EmptyClipboard()?;
             let h = hdrop_global(paths)?;
-            SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(h.0)))?;
+            // The clipboard owns the memory only once it accepted it.
+            if let Err(e) = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(h.0))) {
+                let _ = GlobalFree(Some(h));
+                return Err(e);
+            }
 
             let fmt = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
             let h2: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, 4)?;
@@ -220,7 +224,12 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
                 // DROPEFFECT_MOVE = 2, DROPEFFECT_COPY|LINK = 5 (what Explorer uses)
                 *p2 = if cut { 2 } else { 5 };
                 let _ = GlobalUnlock(h2);
-                SetClipboardData(fmt, Some(HANDLE(h2.0)))?;
+                if let Err(e) = SetClipboardData(fmt, Some(HANDLE(h2.0))) {
+                    let _ = GlobalFree(Some(h2));
+                    return Err(e);
+                }
+            } else {
+                let _ = GlobalFree(Some(h2));
             }
             Ok(())
         })()
@@ -245,7 +254,9 @@ unsafe fn hdrop_global(paths: &[PathBuf]) -> windows::core::Result<HGLOBAL> {
         let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, total)?;
         let ptr = GlobalLock(h) as *mut u8;
         if ptr.is_null() {
-            return Err(windows::core::Error::from_thread());
+            let e = windows::core::Error::from_thread();
+            let _ = GlobalFree(Some(h));
+            return Err(e);
         }
         let df = DROPFILES {
             pFiles: header as u32,
@@ -566,13 +577,55 @@ pub fn has_native_context_menu() -> bool {
     MAIN_HWND.load(Ordering::Relaxed) != 0
 }
 
+struct MenuHandlers {
+    v3: Option<windows::Win32::UI::Shell::IContextMenu3>,
+    v2: Option<windows::Win32::UI::Shell::IContextMenu2>,
+}
+
+const MENU_SUBCLASS: usize = 0xFE4D;
+
+/// Window procedure while the shell menu is open: hands the menu messages to
+/// the shell. `data` points to the `MenuHandlers` of
+/// `show_native_context_menu`, alive as long as the subclass is installed.
+unsafe extern "system" fn menu_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR};
+    unsafe {
+        // Owner-drawn items: wParam 0 = sent by a menu.
+        let ours = matches!(msg, WM_INITMENUPOPUP | WM_MENUCHAR) || (matches!(msg, WM_DRAWITEM | WM_MEASUREITEM) && wp.0 == 0);
+        if ours {
+            let h = &*(data as *const MenuHandlers);
+            if let Some(m) = &h.v3 {
+                let mut r = LRESULT(0);
+                if m.HandleMenuMsg2(msg, wp, lp, Some(&mut r)).is_ok() {
+                    return if msg == WM_MENUCHAR { r } else { LRESULT((msg != WM_INITMENUPOPUP) as isize) };
+                }
+            } else if let (Some(m), true) = (&h.v2, msg != WM_MENUCHAR) {
+                if m.HandleMenuMsg(msg, wp, lp).is_ok() {
+                    return LRESULT((msg != WM_INITMENUPOPUP) as isize);
+                }
+            }
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}
+
 /// Shows the classic Windows shell context menu (with third-party entries such
 /// as 7-Zip, "Send to", ...) for `paths` at the mouse position, and runs the
 /// chosen command.
 pub fn show_native_context_menu(paths: &[PathBuf]) -> Result<(), String> {
-    use windows::core::PCSTR;
+    use windows::core::{Interface, PCSTR};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
+        RemoveWindowSubclass, SetWindowSubclass,
         IContextMenu, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
         BHID_SFUIObject, CMF_EXPLORE, CMF_NORMAL, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
         CMIC_MASK_PTINVOKE,
@@ -600,10 +653,22 @@ pub fn show_native_context_menu(paths: &[PathBuf]) -> Result<(), String> {
             let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&list)?;
             let cm: IContextMenu = array.BindToHandler(None, &BHID_SFUIObject)?;
             let menu = CreatePopupMenu()?;
-            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE).ok()?;
+            if let Err(e) = cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE).ok() {
+                let _ = DestroyMenu(menu);
+                return Err(e);
+            }
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
+            // "Send to", "Open with" and the entries drawn by extensions are
+            // filled by the shell while the menu is open.
+            let handlers = MenuHandlers { v3: cm.cast().ok(), v2: cm.cast().ok() };
+            let hooked = SetWindowSubclass(hwnd, Some(menu_proc), MENU_SUBCLASS, &handlers as *const MenuHandlers as usize).as_bool();
             let cmd = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, pt.x, pt.y, hwnd, None).0;
+            if hooked {
+                let _ = RemoveWindowSubclass(hwnd, Some(menu_proc), MENU_SUBCLASS);
+            }
+            drop(handlers);
+            let mut result = Ok(());
             if cmd > 0 {
                 let id = (cmd - 1) as usize;
                 let info = CMINVOKECOMMANDINFOEX {
@@ -616,10 +681,14 @@ pub fn show_native_context_menu(paths: &[PathBuf]) -> Result<(), String> {
                     ptInvoke: pt,
                     ..Default::default()
                 };
-                cm.InvokeCommand(&info as *const CMINVOKECOMMANDINFOEX as *const CMINVOKECOMMANDINFO)?;
+                result = cm.InvokeCommand(&info as *const CMINVOKECOMMANDINFOEX as *const CMINVOKECOMMANDINFO);
             }
             let _ = DestroyMenu(menu);
-            Ok(())
+            // Cancelled by the user ("No" to a question): not an error.
+            match result {
+                Err(e) if matches!(e.code().0 as u32, 0x8007_04C7 | 0x8027_0000) => Ok(()),
+                r => r,
+            }
         })();
         for p in pidls {
             windows::Win32::System::Com::CoTaskMemFree(Some(p as *const core::ffi::c_void));
@@ -1104,6 +1173,16 @@ pub fn default_file_manager_exe() -> Option<PathBuf> {
 /// Registers `exe` as the file manager in `scope` (Machine needs elevation:
 /// see [`set_default_file_manager_elevated`]).
 pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<(), String> {
+    let was_ours = registered_exe(root_of(scope)).is_some();
+    let res = register_file_manager(exe, scope);
+    if res.is_err() && !was_ours {
+        // Half registered is worse than not at all: put everything back.
+        let _ = restore_windows_explorer_in(scope);
+    }
+    res
+}
+
+fn register_file_manager(exe: &Path, scope: DefaultScope) -> Result<(), String> {
     let root = root_of(scope);
     let exe = exe.to_string_lossy();
     let open = format!("\"{exe}\" \"%1\"");
@@ -1169,6 +1248,7 @@ pub fn restore_windows_explorer_in(scope: DefaultScope) -> Result<(), String> {
             errors.push(e);
         }
     }
+    let restored = errors.is_empty();
     // Remove our own keys.
     for class in ["Directory", "Drive"] {
         // Older versions set the default verb without a backup.
@@ -1185,7 +1265,10 @@ pub fn restore_windows_explorer_in(scope: DefaultScope) -> Result<(), String> {
         let _ = reg_delete_tree(root, &format!(r"{THIS_PC_CLSID}\shell\opennewwindow"));
         let _ = reg_delete_tree(root, r"Software\Classes\Folder\shell\open\command");
     }
-    let _ = reg_delete_tree(root, BACKUP_KEY);
+    if restored {
+        // Otherwise kept: the original values can be restored later.
+        let _ = reg_delete_tree(root, BACKUP_KEY);
+    }
     notify_assoc_changed();
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }

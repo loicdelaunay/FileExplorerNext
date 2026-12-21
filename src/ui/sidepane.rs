@@ -440,12 +440,13 @@ fn details(app: &mut App, ui: &mut Ui) {
                 let _ = FileKind::Other;
             }
             (None, n) if n > 1 => {
-                let entries: Vec<FileEntry> = app.tab().selected_entries().into_iter().cloned().collect();
-                let total: u64 = entries.iter().map(|e| e.size).sum();
+                let sum = app.tab().sel_summary();
+                let total = sum.size;
+                let entries: Vec<FileEntry> = sum.first.iter().flatten().filter_map(|&i| app.tab().entries.get(i as usize).cloned()).collect();
                 let w = ui.available_width();
                 let (r, _) = ui.allocate_exact_size(vec2(w, 140.0), Sense::hover());
                 // Stacked icons.
-                for (k, e) in entries.iter().take(3).enumerate().rev() {
+                for (k, e) in entries.iter().enumerate().rev() {
                     let off = k as f32 * 14.0;
                     let ir = Rect::from_center_size(r.center() + vec2(off - 14.0, -off + 14.0), vec2(80.0, 80.0));
                     icons::paint_entry_icon(ui.painter(), ir, e, &p, 1.0 - k as f32 * 0.2);

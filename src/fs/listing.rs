@@ -26,51 +26,49 @@ pub struct ListRequest {
 }
 
 struct Lister {
-    tx: Sender<ListRequest>,
     tree_tx: Sender<PathBuf>,
 }
 
 fn lister() -> &'static Lister {
     static L: OnceLock<Lister> = OnceLock::new();
     L.get_or_init(|| {
-        let (tx, rx) = unbounded::<ListRequest>();
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .clamp(2, 4);
-        for i in 0..threads {
-            let rx: Receiver<ListRequest> = rx.clone();
-            std::thread::Builder::new()
-                .name(format!("lister-{i}"))
-                .spawn(move || {
-                    crate::platform::init_com_for_thread();
-                    while let Ok(req) = rx.recv() {
-                        if !req.cancel.load(Ordering::Relaxed) {
-                            run_request(req);
-                        }
-                    }
-                })
-                .ok();
-        }
         let (tree_tx, tree_rx) = unbounded::<PathBuf>();
-        for i in 0..2 {
+        for i in 0..6 {
             let rx: Receiver<PathBuf> = tree_rx.clone();
             std::thread::Builder::new()
                 .name(format!("tree-{i}"))
                 .spawn(move || {
                     while let Ok(path) = rx.recv() {
-                        let dirs = list_subdirs(&path, false);
+                        let dirs = Arc::new(list_subdirs(&path, false));
                         emit(AppEvent::TreeChildren { path, dirs });
                     }
                 })
                 .ok();
         }
-        Lister { tx, tree_tx }
+        Lister { tree_tx }
     })
 }
 
+/// Lists a folder in its own thread: a folder of a dead share blocks its
+/// thread for a long time and must not delay the others.
 pub fn request(req: ListRequest) {
-    let _ = lister().tx.send(req);
+    let (tab, id) = (req.tab, req.req);
+    let spawned = std::thread::Builder::new().name("lister".into()).spawn(move || {
+        crate::platform::init_com_for_thread();
+        if req.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let done = crate::crash::guard(|| {
+            run_request(req);
+            Some(())
+        });
+        if done.is_none() {
+            emit(AppEvent::ListDone { tab, req: id, error: Some("internal error".into()) });
+        }
+    });
+    if let Err(e) = spawned {
+        emit(AppEvent::ListDone { tab, req: id, error: Some(e.to_string()) });
+    }
 }
 
 /// Asynchronously lists the sub-folders of `path` for the navigation tree.

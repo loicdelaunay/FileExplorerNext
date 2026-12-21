@@ -165,7 +165,12 @@ fn favorites(app: &mut App, ui: &mut Ui) {
     let favs = app.s.favorites.clone();
     for (i, f) in favs.iter().enumerate() {
         let color = Color32::from_rgb(f.color[0], f.color[1], f.color[2]);
-        let is_dir = f.path.is_dir();
+        // Checked in the background (a favorite can be on a dead share).
+        let is_dir = match crate::fs::probe::kind(&f.path) {
+            Some(crate::fs::probe::Kind::Dir) => true,
+            Some(crate::fs::probe::Kind::File) => false,
+            Some(crate::fs::probe::Kind::Missing) | None => f.path.extension().is_none(),
+        };
         let loc = if is_dir {
             Location::Folder(f.path.clone())
         } else if crate::archive::is_archive(&f.path) {
@@ -220,7 +225,25 @@ fn children(app: &mut App, ui: &mut Ui, path: &PathBuf, depth: usize) {
             );
         }
         Some(kids) => {
-            for k in kids {
+            let h = row_height(app) + ui.spacing().item_spacing.y;
+            let clip = ui.clip_rect();
+            let any_open = app.tree.expanded.iter().any(|e| e.parent() == Some(path.as_path()));
+            // Rows out of sight are only counted (a folder can have
+            // thousands of sub-folders).
+            let mut skipped = 0usize;
+            for k in kids.iter() {
+                let top = ui.cursor().min.y + skipped as f32 * h;
+                let hidden = top > clip.max.y || top + h < clip.min.y;
+                let revealed = app.tree.reveal && app.tab().loc.path() == Some(k.as_path());
+                if hidden && !revealed && !(any_open && app.tree.expanded.contains(k)) {
+                    skipped += 1;
+                    continue;
+                }
+                if skipped > 0 {
+                    ui.add_space(skipped as f32 * h);
+                    skipped = 0;
+                }
+                let k = k.clone();
                 let name = util::file_name_of(&k);
                 let expanded = app.tree.expanded.contains(&k);
                 let has_children = app.tree.children.get(&k).map(|c| !c.is_empty());
@@ -245,7 +268,18 @@ fn children(app: &mut App, ui: &mut Ui, path: &PathBuf, depth: usize) {
                     children(app, ui, &k, depth + 1);
                 }
             }
+            if skipped > 0 {
+                ui.add_space(skipped as f32 * h);
+            }
         }
+    }
+}
+
+fn row_height(app: &App) -> f32 {
+    if app.s.compact {
+        28.0
+    } else {
+        32.0
     }
 }
 
@@ -253,7 +287,7 @@ fn children(app: &mut App, ui: &mut Ui, path: &PathBuf, depth: usize) {
 /// path (used by "This PC" to toggle).
 fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
     let p = app.pal;
-    let h = if app.s.compact { 28.0 } else { 32.0 };
+    let h = row_height(app);
     let w = ui.available_width();
     let sense = if r.pin_index.is_some() { Sense::click_and_drag() } else { Sense::click() };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);

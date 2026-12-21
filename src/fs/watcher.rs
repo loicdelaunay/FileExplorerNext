@@ -40,8 +40,30 @@ fn state() -> &'static Mutex<State> {
     })
 }
 
-/// Makes the watched set equal to `dirs` (non-recursive watches).
+/// Makes the watched set equal to `dirs`, in the background: opening a
+/// folder of a disconnected share takes seconds.
 pub fn set_watched(dirs: HashSet<PathBuf>) {
+    static WANTED: OnceLock<crossbeam_channel::Sender<HashSet<PathBuf>>> = OnceLock::new();
+    let tx = WANTED.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<HashSet<PathBuf>>();
+        std::thread::Builder::new()
+            .name("watcher".into())
+            .spawn(move || {
+                while let Ok(mut dirs) = rx.recv() {
+                    // Only the latest request matters.
+                    while let Ok(newer) = rx.try_recv() {
+                        dirs = newer;
+                    }
+                    apply(dirs);
+                }
+            })
+            .ok();
+        tx
+    });
+    let _ = tx.send(dirs);
+}
+
+fn apply(dirs: HashSet<PathBuf>) {
     let mut st = state().lock();
     if st.watched == dirs {
         return;

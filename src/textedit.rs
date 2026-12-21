@@ -72,7 +72,8 @@ pub fn load(path: &Path) -> Result<Doc, String> {
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let (text, encoding) = decode(&bytes).ok_or_else(|| crate::i18n::t("This file is not a text file.").to_string())?;
-    let crlf = text.contains("\r\n");
+    // Mixed line endings are left exactly as they are.
+    let crlf = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
     let text = if crlf { text.replace("\r\n", "\n") } else { text };
     Ok(Doc {
         path: path.to_path_buf(),
@@ -105,10 +106,45 @@ pub fn save(doc: &mut Doc, force: bool) -> Result<Option<String>, SaveError> {
             text.into_bytes()
         }
     };
-    std::fs::write(&doc.path, bytes).map_err(|e| SaveError::Io(e.to_string()))?;
+    write_safely(&doc.path, &bytes).map_err(SaveError::Io)?;
     doc.saved = doc.text.clone();
     doc.mtime = std::fs::metadata(&doc.path).and_then(|m| m.modified()).ok();
     Ok(note)
+}
+
+/// Rewrites a file in place (attributes, creation date and permissions
+/// kept), after writing the new text in full next to it: if the disk is full
+/// nothing is touched, and if the rewrite is cut short the text is not lost.
+fn write_safely(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let copy = path.with_file_name(format!("{}.fen-save", crate::util::file_name_of(path)));
+    let written = std::fs::File::create(&copy).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    match written {
+        Ok(()) => {}
+        // Files cannot be created in this folder: rewrite directly.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return std::fs::write(path, bytes).map_err(|e| e.to_string());
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&copy);
+            return Err(e.to_string());
+        }
+    }
+    let res = std::fs::OpenOptions::new().write(true).open(path).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.set_len(bytes.len() as u64)?;
+        f.sync_all()
+    });
+    match res {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&copy);
+            Ok(())
+        }
+        Err(e) => Err(format!("{e}\n{} {}", crate::i18n::t("The new text was kept in:"), copy.display())),
+    }
 }
 
 pub fn decode(b: &[u8]) -> Option<(String, Encoding)> {
@@ -227,5 +263,21 @@ mod tests {
         assert!(save(&mut doc, false).unwrap().is_some());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "café日");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mixed_line_endings_and_shorter_text() {
+        let d = std::env::temp_dir().join(format!("fen-edit-mixed-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("m.txt");
+        std::fs::write(&p, b"a\r\nb\nc\r\n").unwrap();
+        let mut doc = load(&p).unwrap();
+        save(&mut doc, true).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"a\r\nb\nc\r\n");
+        doc.text = "x".into();
+        save(&mut doc, true).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"x");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -36,16 +36,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         ui.label(egui::RichText::new(txt).font(small.clone()).color(col));
         if tab.sel_count > 0 {
-            let entries = tab.selected_entries();
-            let files: Vec<_> = entries.iter().filter(|e| !e.is_dir).collect();
-            let size: u64 = files.iter().map(|e| e.size).sum();
+            let sum = tab.sel_summary();
             let mut s = format!(
                 "{} {}",
                 util::format_count(tab.sel_count as u64),
                 if tab.sel_count == 1 { t("item selected") } else { t("items selected") }
             );
-            if !files.is_empty() {
-                s = format!("{s}  {}", util::format_size(size));
+            if sum.files > 0 {
+                s = format!("{s}  {}", util::format_size(sum.size));
             }
             ui.label(egui::RichText::new(s).font(small.clone()).color(col));
         }

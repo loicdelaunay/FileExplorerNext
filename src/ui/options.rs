@@ -719,6 +719,35 @@ fn advanced(app: &mut App, ui: &mut Ui) {
         crate::thumbs::clear_memory();
         app.thumb_count = 0;
     }
+    group(ui, t("Error log"));
+    let path = crate::crash::log_path().unwrap_or_default();
+    // Read again now and then, not at every frame.
+    let id = Id::unique("crash-count");
+    let now = ui.input(|i| i.time);
+    let count = match ui.ctx().data(|d| d.get_temp::<(f64, usize)>(id)) {
+        Some((at, n)) if now - at < 2.0 => n,
+        _ => {
+            let n = crate::crash::entries().len();
+            ui.ctx().data_mut(|d| d.insert_temp(id, (now, n)));
+            n
+        }
+    };
+    if count == 0 {
+        note(ui, t("No internal error recorded."));
+    } else {
+        path_note(ui, &format!("{} ({count})", path.display()));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if widgets::outlined_button(ui, t("Open the log")).clicked() {
+                app.open_file(&path);
+            }
+            ui.add_space(6.0);
+            if widgets::outlined_button(ui, t("Clear the log")).clicked() {
+                let _ = std::fs::remove_file(&path);
+                ui.ctx().data_mut(|d| d.insert_temp(id, (now, 0usize)));
+            }
+        });
+    }
     group(ui, t("About"));
     note(ui, &format!("File Explorer Next {}", env!("CARGO_PKG_VERSION")));
 }

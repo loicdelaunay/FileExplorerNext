@@ -179,6 +179,8 @@ pub struct Settings {
     // --- Graphics card ---
     pub gpu_mode: GpuMode,
     pub gpu_name: String,
+    /// Last start that looked at the error log (unix time).
+    pub crash_seen: i64,
     // --- Updates (GitHub releases) ---
     pub update_check: bool,
     pub update_prereleases: bool,
@@ -264,6 +266,7 @@ impl Default for Settings {
             update_prereleases: true,
             gpu_mode: GpuMode::Auto,
             gpu_name: String::new(),
+            crash_seen: 0,
             update_skipped: String::new(),
             update_last_check: 0,
             search_content: false,

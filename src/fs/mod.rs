@@ -5,5 +5,6 @@ pub mod fastdel;
 pub mod known;
 pub mod listing;
 pub mod ops;
+pub mod probe;
 pub mod walk;
 pub mod watcher;

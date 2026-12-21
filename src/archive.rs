@@ -69,6 +69,52 @@ fn normalize(name: &str) -> String {
         .join("/")
 }
 
+/// A member that must never reach the file system as is: `..`, and on
+/// Windows a drive (`C:`) or a stream (`a:b`), which would write elsewhere.
+fn unsafe_path(p: &str) -> bool {
+    p.split('/').any(|c| c == ".." || (cfg!(windows) && c.contains(':')))
+}
+
+/// Name usable on disk for a member's file: characters and names Windows
+/// refuses are replaced, as Explorer and 7-Zip do.
+pub fn safe_name(name: &str) -> String {
+    safe_component(name, cfg!(windows))
+}
+
+fn safe_component(c: &str, windows: bool) -> String {
+    if !windows {
+        return c.replace(['/', '\0'], "_");
+    }
+    let mut s: String = c
+        .chars()
+        .map(|ch| if ch < ' ' || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\') { '_' } else { ch })
+        .collect();
+    // Trailing dots and spaces are dropped by Windows (another name).
+    let kept = s.trim_end_matches(['.', ' ']).len();
+    if kept < s.len() {
+        let n = s.len() - kept;
+        s.truncate(kept);
+        s.push_str(&"_".repeat(n));
+    }
+    // Device names (CON, NUL, COM1...), with any extension.
+    let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if device {
+        s.insert(0, '_');
+    }
+    s
+}
+
+/// Destination of a member below `dir`, never outside of it.
+fn disk_path(dir: &Path, inner: &str) -> PathBuf {
+    let mut p = dir.to_path_buf();
+    for c in inner.split('/').filter(|c| !c.is_empty() && *c != "." && *c != "..") {
+        p.push(safe_name(c));
+    }
+    p
+}
+
 fn parent_of(p: &str) -> &str {
     p.rfind('/').map(|i| &p[..i]).unwrap_or("")
 }
@@ -81,7 +127,7 @@ fn build_index(raw: Vec<Member>) -> Index {
     let mut members: Vec<Member> = Vec::with_capacity(raw.len());
     let mut by_path: HashMap<String, usize> = HashMap::new();
     for m in raw {
-        if m.path.is_empty() || m.path.split('/').any(|c| c == "..") {
+        if m.path.is_empty() || unsafe_path(&m.path) {
             continue; // never expose path traversal entries
         }
         // Synthesize missing parent directories.
@@ -287,13 +333,13 @@ pub fn extract(
     let target = |path: &str| -> Option<PathBuf> {
         for (inner, dst) in items {
             if inner.is_empty() {
-                return Some(virtual_path(dst, path));
+                return Some(disk_path(dst, path));
             }
             if path == inner {
                 return Some(dst.clone());
             }
             if let Some(rest) = path.strip_prefix(&format!("{inner}/")) {
-                return Some(virtual_path(dst, rest));
+                return Some(disk_path(dst, rest));
             }
         }
         None
@@ -334,7 +380,7 @@ pub fn extract(
                 }
                 let mut e = z.by_index(i).map_err(|e| e.to_string())?;
                 let path = normalize(&e.name().map_err(|e| e.to_string())?);
-                if path.split('/').any(|c| c == "..") {
+                if unsafe_path(&path) {
                     continue;
                 }
                 let Some(dst) = target(&path) else { continue };
@@ -355,7 +401,7 @@ pub fn extract(
                     return Ok(false);
                 }
                 let path = normalize(e.name());
-                if path.split('/').any(|c| c == "..") {
+                if unsafe_path(&path) {
                     return Ok(true);
                 }
                 if let Some(dst) = target(&path) {
@@ -384,7 +430,7 @@ pub fn extract(
                 }
                 let mut e = e.map_err(|e| e.to_string())?;
                 let path = normalize(&e.path().map_err(|e| e.to_string())?.to_string_lossy());
-                if path.split('/').any(|c| c == "..") {
+                if unsafe_path(&path) {
                     continue;
                 }
                 let Some(dst) = target(&path) else { continue };
@@ -409,7 +455,7 @@ pub fn extract_temp(archive: &Path, inner: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir()
         .join("FileExplorerNext")
         .join(format!("{:016x}", h.finish()));
-    let dst = virtual_path(&dir, inner);
+    let dst = disk_path(&dir, inner);
     let cancel = AtomicBool::new(false);
     extract(archive, &[(inner.to_string(), dst.clone())], &cancel, |_, _| {})?;
     if dst.exists() {
@@ -466,5 +512,18 @@ mod tests {
         extract(&zp, &[("a".into(), out.join("a"))], &cancel, |_, _| {}).unwrap();
         assert_eq!(std::fs::read_to_string(out.join("a/b/c.txt")).unwrap(), "hello");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn members_never_leave_the_target() {
+        assert!(unsafe_path("a/../../x"));
+        assert_eq!(disk_path(Path::new("/t"), "../a/./b"), Path::new("/t/a/b"));
+        assert_eq!(safe_component("C:", true), "C_");
+        assert_eq!(safe_component("a:b?.txt", true), "a_b_.txt");
+        assert_eq!(safe_component("nul.txt", true), "_nul.txt");
+        assert_eq!(safe_component("COM1", true), "_COM1");
+        assert_eq!(safe_component("name. ", true), "name__");
+        assert_eq!(safe_component("normal é.txt", true), "normal é.txt");
+        assert_eq!(safe_component("a:b", false), "a:b");
     }
 }

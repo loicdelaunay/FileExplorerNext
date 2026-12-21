@@ -23,6 +23,28 @@ use std::time::{Duration, Instant};
 pub struct Clip {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
+    /// Items drawn dimmed (the cut paths; empty for a copy).
+    pub cut_set: Arc<HashSet<PathBuf>>,
+}
+
+/// A displayed folder that changed on disk.
+#[derive(Clone, Copy)]
+struct Dirty {
+    first: Instant,
+    last: Instant,
+}
+
+impl Dirty {
+    /// Refresh now (after our own operations).
+    fn now() -> Dirty {
+        let past = Instant::now().checked_sub(Duration::from_secs(3600)).unwrap_or_else(Instant::now);
+        Dirty { first: past, last: past }
+    }
+
+    /// Quiet for a moment, or changing without a pause for `max_wait`.
+    fn ready(&self, max_wait: Duration) -> bool {
+        self.last.elapsed() > Duration::from_millis(250) || self.first.elapsed() > max_wait
+    }
 }
 
 #[derive(Default)]
@@ -54,7 +76,7 @@ pub struct PreviewState {
 #[derive(Default)]
 pub struct NavTree {
     pub expanded: HashSet<PathBuf>,
-    pub children: HashMap<PathBuf, Vec<PathBuf>>,
+    pub children: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
     pub requested: HashSet<PathBuf>,
     pub this_pc_expanded: bool,
     /// Scroll the navigation pane to the current folder's row once.
@@ -231,7 +253,7 @@ pub struct App {
     pub preview_res: crate::preview::DocRes,
     /// Text file being edited in the preview pane.
     pub editor: Option<crate::textedit::Doc>,
-    dirty_dirs: HashMap<PathBuf, Instant>,
+    dirty_dirs: HashMap<PathBuf, Dirty>,
     settings_dirty: Option<Instant>,
     pub kb_focus_visible: bool,
     pub focus_search: bool,
@@ -338,10 +360,17 @@ impl App {
             }
         }
         if locs.is_empty() && app.s.restore_tabs {
-            for k in &app.s.tabs {
-                let l = Location::from_key(k);
+            // Deleted folders are not reopened; one that does not answer at
+            // once (network) is: its tab shows the error if it is gone.
+            use crate::fs::probe::{kind, Kind};
+            let saved: Vec<Location> = app.s.tabs.iter().map(|k| Location::from_key(k)).collect();
+            let deadline = Instant::now() + Duration::from_millis(200);
+            while saved.iter().filter_map(|l| l.path()).filter(|p| kind(p).is_none()).count() > 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for l in saved {
                 match &l {
-                    Location::Folder(p) if !p.is_dir() => continue,
+                    Location::Folder(p) if kind(p).is_some_and(|k| k != Kind::Dir) => continue,
                     _ => locs.push(l),
                 }
             }
@@ -380,6 +409,11 @@ impl App {
             app.s.update_last_check = util::now_unix();
             app.mark_settings_dirty();
             crate::updater::check(false, app.s.update_prereleases, Duration::from_secs(8));
+        }
+        if crate::crash::fatal_since(app.s.crash_seen) {
+            app.toast(t("The application closed on an error last time: see Options > Advanced > Error log."));
+            app.s.crash_seen = util::now_unix();
+            app.mark_settings_dirty();
         }
         if app.s.copy_resume && app.s.copy_engine == crate::settings::CopyEngine::Builtin {
             let jobs = crate::fs::ops::resumable_jobs();
@@ -892,6 +926,7 @@ impl App {
                 self.toast(format!("{} {}…", t("Extracting"), e.name));
                 std::thread::spawn(move || match crate::archive::extract_temp(&archive, &inner) {
                     Ok(p) => {
+                        crate::platform::init_com_for_thread();
                         if let Err(err) = crate::platform::open_path(&p) {
                             crate::events::emit(AppEvent::Toast(err));
                         }
@@ -904,16 +939,39 @@ impl App {
         }
     }
 
+    /// Opens a file with its application, in the background: the launch can
+    /// take long (network, slow program).
     pub fn open_file(&mut self, path: &Path) {
-        match crate::platform::open_path(path) {
-            Ok(()) => {
-                db::send(db::DbCmd::AddRecent {
-                    path: path.to_string_lossy().into_owned(),
-                    is_dir: false,
-                    ts: util::now_unix(),
-                });
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            crate::platform::init_com_for_thread();
+            let error = crate::platform::open_path(&path).err();
+            crate::events::emit(AppEvent::FileOpened { path, error });
+        });
+    }
+
+    /// Opens a path once it is known what it is (checked in the background:
+    /// a disconnected share takes seconds to answer).
+    pub fn check_and_open(&mut self, ti: usize, path: PathBuf, typed: Option<String>) {
+        let (tab, from) = (self.tabs[ti].id, self.tabs[ti].loc.clone());
+        std::thread::spawn(move || {
+            let is_dir = std::fs::metadata(&path).ok().map(|m| m.is_dir());
+            crate::events::emit(AppEvent::PathChecked { tab, from, typed, path, is_dir });
+        });
+    }
+
+    fn path_checked(&mut self, tab: u64, from: Location, typed: Option<String>, path: PathBuf, is_dir: Option<bool>) {
+        let Some(ti) = self.tabs.iter().position(|t| t.id == tab && t.loc == from) else { return };
+        match (is_dir, typed) {
+            (Some(true), _) => self.navigate(ti, Location::Folder(path), true),
+            (Some(false), _) if crate::archive::is_archive(&path) => {
+                self.navigate(ti, Location::Archive { archive: path, inner: String::new() }, true)
             }
-            Err(e) => self.error(t("Error"), format!("{}\n{}", path.display(), e)),
+            (None, Some(typed)) => self.error(
+                t("Location is not available"),
+                format!("{} \"{}\".", t("Could not find"), typed),
+            ),
+            _ => self.open_file(&path),
         }
     }
 
@@ -1014,6 +1072,7 @@ impl App {
     pub fn process_events(&mut self, ctx: &egui::Context) {
         self.poll_updater(ctx);
         let events = crate::events::drain(2000);
+        let mut changed: HashSet<PathBuf> = HashSet::new();
         for ev in events {
             match ev {
                 AppEvent::ListSnapshot { tab, req, entries } => {
@@ -1116,15 +1175,26 @@ impl App {
                         self.tree.children.remove(&dir);
                         self.tree.requested.remove(&dir);
                     }
-                    crate::thumbs::invalidate(&dir);
                     if self
                         .tabs
                         .iter()
                         .any(|t| t.loc.path().is_some_and(|p| util::paths_equal(p, &dir)))
                     {
-                        self.dirty_dirs.entry(dir).or_insert_with(Instant::now);
+                        let now = Instant::now();
+                        self.dirty_dirs.entry(dir.clone()).or_insert(Dirty { first: now, last: now }).last = now;
                     }
+                    changed.insert(dir);
                 }
+                AppEvent::PathChecked { tab, from, typed, path, is_dir } => self.path_checked(tab, from, typed, path, is_dir),
+                AppEvent::QuickPath { req, path } => crate::ui::palette::on_path(self, req, path),
+                AppEvent::FileOpened { path, error } => match error {
+                    None => db::send(db::DbCmd::AddRecent {
+                        path: path.to_string_lossy().into_owned(),
+                        is_dir: false,
+                        ts: util::now_unix(),
+                    }),
+                    Some(e) => self.error(t("Error"), format!("{}\n{}", path.display(), e)),
+                },
                 AppEvent::TreeChildren { path, dirs } => {
                     self.tree.children.insert(path, dirs);
                 }
@@ -1148,11 +1218,11 @@ impl App {
                                 if !here.is_empty() && ti == self.active {
                                     tab.select_after_load = here;
                                 }
-                                self.dirty_dirs.insert(p.to_path_buf(), Instant::now() - Duration::from_secs(1));
+                                self.dirty_dirs.insert(p.to_path_buf(), Dirty::now());
                             }
                         }
                         if matches!(tab.loc, Location::RecycleBin) {
-                            self.dirty_dirs.insert(PathBuf::from("::recycle"), Instant::now());
+                            self.dirty_dirs.insert(PathBuf::from("::recycle"), Dirty { first: Instant::now(), last: Instant::now() });
                         }
                     }
                     crate::fs::drives::refresh_async();
@@ -1212,25 +1282,30 @@ impl App {
             }
         }
 
-        // Debounced auto-refresh of changed folders.
-        let now = Instant::now();
-        let ready: Vec<PathBuf> = self
-            .dirty_dirs
-            .iter()
-            .filter(|(_, t)| now.duration_since(**t) > Duration::from_millis(250))
-            .map(|(p, _)| p.clone())
-            .collect();
-        for dir in ready {
-            self.dirty_dirs.remove(&dir);
-            for ti in 0..self.tabs.len() {
-                let hit = match &self.tabs[ti].loc {
+        crate::thumbs::invalidate(&changed);
+
+        // Auto-refresh of changed folders: once quiet, or from time to time
+        // while a program keeps writing there (the bigger the folder, the
+        // less often).
+        let dirs: Vec<PathBuf> = self.dirty_dirs.keys().cloned().collect();
+        for dir in dirs {
+            let hits: Vec<usize> = (0..self.tabs.len())
+                .filter(|&ti| match &self.tabs[ti].loc {
                     Location::Folder(p) => util::paths_equal(p, &dir),
                     Location::RecycleBin => dir == Path::new("::recycle"),
                     _ => false,
-                };
-                if hit && !self.tabs[ti].loading {
-                    self.refresh(ti, true);
-                }
+                })
+                .collect();
+            let entries = hits.iter().map(|&ti| self.tabs[ti].entries.len()).max().unwrap_or(0);
+            let max_wait = Duration::from_millis(1000 + (entries as u64 / 10).min(9000));
+            // Being listed: this change may have been missed, wait and redo.
+            let busy = hits.iter().any(|&ti| self.tabs[ti].loading);
+            if busy || !self.dirty_dirs.get(&dir).is_some_and(|d| d.ready(max_wait)) {
+                continue;
+            }
+            self.dirty_dirs.remove(&dir);
+            for ti in hits {
+                self.refresh(ti, true);
             }
         }
         if !self.dirty_dirs.is_empty() {
@@ -1295,7 +1370,7 @@ impl App {
         }
 
         // Keep running ops visible.
-        if !ops::active().is_empty() {
+        if ops::active().iter().any(|o| !o.lock().finished) {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         if crate::index::status().crawling.is_some() {
@@ -1385,12 +1460,8 @@ impl App {
                     let parent = inner.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
                     self.navigate(ti, Location::Archive { archive, inner: parent }, true);
                     self.tabs[ti].select_after_load = vec![p];
-                } else if crate::archive::is_archive(&p) && p.is_file() {
-                    self.navigate(ti, Location::Archive { archive: p, inner: String::new() }, true);
-                } else if p.is_dir() {
-                    self.navigate(ti, Location::Folder(p), true);
                 } else {
-                    self.open_file(&p);
+                    self.check_and_open(ti, p, None);
                 }
             }
             Cmd::OpenInNewTab(p) => {
@@ -1424,7 +1495,8 @@ impl App {
                 if !in_archive {
                     crate::platform::set_clipboard_files(&paths, cut);
                 }
-                self.clip = Some(Clip { paths, cut });
+                let cut_set = Arc::new(if cut { paths.iter().cloned().collect() } else { HashSet::new() });
+                self.clip = Some(Clip { paths, cut, cut_set });
             }
             Cmd::Paste => {
                 if let Some(dir) = self.tab().loc.target_dir().map(Path::to_path_buf) {
@@ -1573,7 +1645,7 @@ impl App {
                         self.error(t("Error"), e);
                     }
                     self.dirty_dirs.extend(
-                        self.tab().loc.path().map(|p| (p.to_path_buf(), Instant::now())),
+                        self.tab().loc.path().map(|p| (p.to_path_buf(), Dirty { first: Instant::now(), last: Instant::now() })),
                     );
                 }
             }
@@ -1809,14 +1881,8 @@ impl App {
                     self.navigate(ti, new, true);
                 }
             }
-            Cmd::Undo => match ops::undo() {
-                Ok(dirs) => {
-                    for d in dirs {
-                        self.dirty_dirs.insert(d, Instant::now() - Duration::from_secs(1));
-                    }
-                }
-                Err(e) => self.error(t("Error"), e),
-            },
+            // In the background: can list the Recycle Bin or move many files.
+            Cmd::Undo => ops::undo_async(),
             Cmd::Options => {
                 self.options_snapshot = Some(self.s.clone());
                 self.dialog = Some(Dialog::Options);
@@ -2033,6 +2099,7 @@ impl App {
                     if let Some(slot) = t.entries.get_mut(r.idx as usize) {
                         *slot = e;
                     }
+                    t.entries_changed();
                     t.view_dirty = true;
                     t.select_only(r.idx);
                     t.scroll_to_focus = true;

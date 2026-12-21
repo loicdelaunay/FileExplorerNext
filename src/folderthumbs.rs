@@ -136,7 +136,7 @@ fn worker() {
             }
             continue;
         }
-        let found = scan(&dir, shell);
+        let found = crate::crash::guard(|| Some(scan(&dir, shell))).unwrap_or_default();
         inn.map.lock().insert(dir, State::Ready(found));
         crate::events::request_repaint();
     }

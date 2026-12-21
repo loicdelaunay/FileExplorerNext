@@ -33,19 +33,29 @@ const MAX_ERRORS: usize = 30;
 struct Errors {
     lines: Vec<String>,
     more: usize,
+    /// Lines being worked out.
+    pending: usize,
     /// A file could not be deleted: its folders then fail with "not empty",
     /// which is only a consequence and not reported.
     any_file: bool,
 }
 
-impl Errors {
-    fn push(&mut self, p: &Path, e: &io::Error) {
-        if self.lines.len() >= MAX_ERRORS {
-            self.more += 1;
-        } else {
-            self.lines.push(error_message(p, e));
+/// Records an error. Looking for the program that holds the file takes
+/// time: done without the lock, the other threads go on.
+fn push(errors: &Mutex<Errors>, p: &Path, e: &io::Error, file: bool) {
+    {
+        let mut er = errors.lock();
+        er.any_file |= file;
+        if er.lines.len() + er.pending >= MAX_ERRORS {
+            er.more += 1;
+            return;
         }
+        er.pending += 1;
     }
+    let line = error_message(p, e);
+    let mut er = errors.lock();
+    er.pending -= 1;
+    er.lines.push(line);
 }
 
 /// "name: error", plus the programs holding the file when it is in use.
@@ -70,7 +80,7 @@ pub fn in_use(e: &io::Error) -> bool {
 /// Deletes `paths` with all their content. `progress(n)` gets the number of
 /// items just deleted. Returns the error lines (empty = everything deleted).
 pub fn remove_all(paths: &[PathBuf], cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Vec<String> {
-    let errors = Mutex::new(Errors { lines: Vec::new(), more: 0, any_file: false });
+    let errors = Mutex::new(Errors { lines: Vec::new(), more: 0, pending: 0, any_file: false });
     let mut roots = Vec::new();
     for p in paths {
         if cancel.load(Ordering::Relaxed) {
@@ -78,15 +88,11 @@ pub fn remove_all(paths: &[PathBuf], cancel: &AtomicBool, progress: &(dyn Fn(u64
         }
         match std::fs::symlink_metadata(p) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => errors.lock().push(p, &e),
+            Err(e) => push(&errors, p, &e, false),
             Ok(md) if md.is_dir() => roots.push((p.clone(), 0usize)),
             Ok(md) => match remove_non_dir(p, md.file_type().is_symlink()) {
                 Ok(()) => progress(1),
-                Err(e) => {
-                    let mut er = errors.lock();
-                    er.any_file = true;
-                    er.push(p, &e);
-                }
+                Err(e) => push(&errors, p, &e, true),
             },
         }
     }
@@ -110,11 +116,7 @@ pub fn remove_all(paths: &[PathBuf], cancel: &AtomicBool, progress: &(dyn Fn(u64
         let del = |(p, link): &(PathBuf, bool)| match remove_non_dir(p, *link) {
             Ok(()) => progress(1),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                let mut er = errors.lock();
-                er.any_file = true;
-                er.push(p, &e);
-            }
+            Err(e) => push(&errors, p, &e, true),
         };
         // A big flat folder would keep a single thread busy: split it.
         let extra = if files.len() >= 512 { (files.len() / 256).min(n) } else { 0 };
@@ -134,9 +136,9 @@ pub fn remove_all(paths: &[PathBuf], cancel: &AtomicBool, progress: &(dyn Fn(u64
                 Ok(()) => progress(1),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
-                    let mut er = errors.lock();
-                    if !(er.any_file && e.kind() == io::ErrorKind::DirectoryNotEmpty) {
-                        er.push(d, &e);
+                    let consequence = errors.lock().any_file && e.kind() == io::ErrorKind::DirectoryNotEmpty;
+                    if !consequence {
+                        push(&errors, d, &e, false);
                     }
                 }
             });

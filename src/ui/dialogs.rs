@@ -183,7 +183,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                     if widgets::outlined_button(ui, t("Discard")).clicked() {
                         for j in jobs {
-                            crate::db::send(crate::db::DbCmd::DeleteJob(j.id));
+                            crate::fs::ops::discard_job(j);
                         }
                         keep = false;
                     }
@@ -785,7 +785,9 @@ struct OpView {
     skipped: u64,
     verified: u64,
     files: Vec<crate::fs::ops::FileRec>,
+    /// First failures (the list shows 200) and their total number.
     failed: Vec<(PathBuf, PathBuf, String)>,
+    failed_n: usize,
     dest_external: bool,
     /// Parallel copy: configured threads and files being copied now.
     parallel: usize,
@@ -847,7 +849,8 @@ pub fn progress(app: &mut App, ctx: &egui::Context) {
                         skipped: s.skipped,
                         verified: s.verified,
                         files: if detailed { s.files.iter().rev().take(300).cloned().collect() } else { Vec::new() },
-                        failed: s.failed.clone(),
+                        failed: s.failed.iter().take(200).cloned().collect(),
+                        failed_n: s.failed.len(),
                         dest_external: s.dest_external,
                         parallel: s.parallel.max(s.want_parallel),
                         active: s.active,
@@ -1009,7 +1012,7 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                 let msg = format!(
                     "{} · {} {} · {} {}",
                     util::format_size(v.done_b),
-                    v.failed.len(),
+                    v.failed_n,
                     t("failed"),
                     v.skipped,
                     t("skipped")
@@ -1033,7 +1036,7 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         if widgets::filled_button(ui, t("Retry")).clicked() {
-                            let pairs: Vec<(PathBuf, PathBuf)> = v.failed.iter().map(|(s, d, _)| (s.clone(), d.clone())).collect();
+                            let pairs: Vec<(PathBuf, PathBuf)> = op.lock().failed.iter().map(|(s, d, _)| (s.clone(), d.clone())).collect();
                             op.lock().dismissed = true;
                             crate::fs::ops::start(crate::fs::ops::Op::Retry(pairs));
                         }
@@ -1121,7 +1124,7 @@ fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView
                     parts.push(format!("{} {}", v.skipped, t("skipped")));
                 }
                 if !v.failed.is_empty() {
-                    parts.push(format!("{} {}", v.failed.len(), t("failed")));
+                    parts.push(format!("{} {}", v.failed_n, t("failed")));
                 }
                 parts.push(fmt_duration(v.elapsed.as_secs_f64()));
                 ui.label(egui::RichText::new(parts.join(" · ")).font(theme::body(11.0)).color(p.on_surface_variant));

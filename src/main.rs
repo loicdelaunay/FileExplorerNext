@@ -10,6 +10,7 @@
 
 mod app;
 mod archive;
+mod crash;
 mod db;
 mod events;
 mod fs;
@@ -262,6 +263,7 @@ pub(crate) fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
 }
 
 fn main() -> eframe::Result {
+    crash::install();
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // Elevated helper (default file manager for every user): do it and exit.
     let str_args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();

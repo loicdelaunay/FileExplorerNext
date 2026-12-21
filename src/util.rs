@@ -254,6 +254,11 @@ pub fn is_valid_file_name(name: &str) -> bool {
 /// Returns a path that does not exist yet, using Windows naming rules:
 /// "New folder", "New folder (2)", ... or "file - Copy.txt", "file - Copy (2).txt".
 pub fn unique_path(dir: &Path, base_name: &str, is_dir: bool, copy_suffix: bool) -> PathBuf {
+    unique_path_where(dir, base_name, is_dir, copy_suffix, |p| std::fs::symlink_metadata(p).is_err())
+}
+
+/// Like [`unique_path`] with another test for "this name is free".
+pub fn unique_path_where(dir: &Path, base_name: &str, is_dir: bool, copy_suffix: bool, free: impl Fn(&Path) -> bool) -> PathBuf {
     let (stem, ext) = if is_dir {
         (base_name.to_string(), String::new())
     } else {
@@ -275,7 +280,7 @@ pub fn unique_path(dir: &Path, base_name: &str, is_dir: bool, copy_suffix: bool)
     let mut n = 1;
     loop {
         let p = make(n);
-        if std::fs::symlink_metadata(&p).is_err() {
+        if free(&p) {
             return p;
         }
         n += 1;
@@ -371,8 +376,8 @@ pub fn paths_equal(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
         let a = a.to_string_lossy();
         let b = b.to_string_lossy();
-        a.trim_end_matches(['\\', '/'])
-            .eq_ignore_ascii_case(b.trim_end_matches(['\\', '/']))
+        let (a, b) = (a.trim_end_matches(['\\', '/']), b.trim_end_matches(['\\', '/']));
+        a.eq_ignore_ascii_case(b) || (!a.is_ascii() && !b.is_ascii() && a.to_lowercase() == b.to_lowercase())
     } else {
         a == b
     }

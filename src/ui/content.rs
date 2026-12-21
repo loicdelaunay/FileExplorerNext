@@ -326,11 +326,8 @@ fn item_alpha(app_cut: &HashSet<PathBuf>, e: &FileEntry) -> f32 {
     }
 }
 
-fn cut_set(app: &App) -> HashSet<PathBuf> {
-    match &app.clip {
-        Some(c) if c.cut => c.paths.iter().cloned().collect(),
-        _ => HashSet::new(),
-    }
+fn cut_set(app: &App) -> std::sync::Arc<HashSet<PathBuf>> {
+    app.clip.as_ref().map(|c| c.cut_set.clone()).unwrap_or_default()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -491,6 +488,7 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
                 t.sel[i] = true;
             }
             t.sel_count = t.sel.iter().filter(|s| **s).count();
+            t.selection_changed();
             // Auto-scroll near the edges.
             let clip = ui.clip_rect();
             let mut d = Vec2::ZERO;
@@ -563,11 +561,12 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
             .desired_width(rect.width()),
     );
     ui.painter().rect_stroke(rect, 4, Stroke::new(1.5, p.primary), StrokeKind::Outside);
-    let r = app.tabs[ti].rename.as_mut().unwrap();
+    let tab = &mut app.tabs[ti];
+    let Some(r) = tab.rename.as_mut() else { return };
     if r.init {
         r.init = false;
         resp.request_focus();
-        let is_dir = r.path.is_dir();
+        let is_dir = tab.entries.get(r.idx as usize).is_some_and(|e| e.is_dir);
         let stem = if is_dir { text.chars().count() } else { util::split_ext(&text).0.chars().count() };
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
         state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(stem))));

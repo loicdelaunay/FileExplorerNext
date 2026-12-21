@@ -1,6 +1,24 @@
-**File Explorer Next 0.11.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.12.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
 
 Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+## Nouveautés de la 0.12.0
+
+Version de fiabilité : relecture complète du logiciel, mise à jour conseillée.
+
+- **Copies et déplacements plus sûrs** :
+  - un fichier en cours de copie porte un nom provisoire (`.fen-part`) et ne prend son nom définitif qu'une fois complet : plus de fichier tronqué après une annulation, et avec *Remplacer* l'ancien fichier reste intact tant que le nouveau n'est pas prêt (même si la source est verrouillée ou le disque plein) ;
+  - un déplacement vers un autre disque ne supprime que les fichiers réellement copiés : un fichier *Ignoré*, en échec, ajouté ou modifié entre-temps reste à sa place ;
+  - la reprise d'un transfert interrompu ne touche plus aux fichiers déjà déplacés ni aux autres fichiers de la destination (elle redemande en cas de conflit) ;
+  - *Conserver les deux* en copie multithread ne peut plus faire arriver deux fichiers sous le même nom ; un même fichier atteint par deux chemins (jonction, lecteur `subst`…) n'est plus remplacé par lui-même ;
+  - deux transferts qui posent une question en même temps : les questions s'affichent l'une après l'autre.
+- **Ctrl+Z** : annuler une copie fusionnée dans un dossier existant ne retire que les éléments ajoutés ; annuler un renommage ou un déplacement n'écrase plus un fichier créé depuis. L'annulation s'exécute en arrière-plan.
+- **Archives** : une archive piégée (`C:…`, noms réservés) ne peut plus écrire hors du dossier d'extraction.
+- **Plus de gel de la fenêtre** avec un partage réseau déconnecté ou un disque en veille : favoris, barre d'adresse, menus du fil d'Ariane, Ctrl+K, ouverture de fichiers, surveillance et restauration des onglets interrogent le disque en arrière-plan. Un dossier qui ne répond pas ne bloque plus les autres.
+- **Plus fluide** avec beaucoup d'éléments : sélection de centaines de milliers de fichiers, fichiers coupés, filtre Ctrl+F (sans nouveau tri), arborescence avec des milliers de sous-dossiers ; un dossier où un programme écrit en continu est relu moins souvent.
+- **Journal des erreurs** (Options → Avancé) : une erreur interne est enregistrée, et signalée au démarrage suivant si elle a fermé l'application. Un fichier corrompu n'arrête plus les miniatures ou l'aperçu.
+- **Éditeur de texte** : le texte n'est plus perdu si le disque est plein pendant l'enregistrement ; les fins de ligne mélangées sont conservées.
+- **Afficher plus d'options** : les sous-menus de Windows (*Envoyer vers*, *Ouvrir avec*…) se remplissent, et répondre *Non* à une question n'affiche plus d'erreur.
 
 ## Nouveautés de la 0.11.0
 
