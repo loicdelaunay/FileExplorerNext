@@ -24,6 +24,15 @@ jobs:
         run: cargo test --release
       - name: Build
         run: cargo build --release
+      - name: Manifest (GPUI embeds one without long paths nor UTF-8)
+        shell: pwsh
+        run: |
+          $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" | Sort-Object FullName | Select-Object -Last 1
+          & $mt.FullName -nologo -manifest packaging\windows\FileExplorerNext.manifest "-outputresource:target\release\FileExplorerNext.exe;#1"
+          if ($LASTEXITCODE -ne 0) { throw "mt.exe failed" }
+          & $mt.FullName -nologo "-inputresource:target\release\FileExplorerNext.exe;#1" -out:check.manifest
+          if (-not (Select-String -Quiet longPathAware check.manifest)) { throw "manifest not replaced" }
+          Remove-Item check.manifest
       - name: Check DLL dependencies (must not need the Visual C++ runtime)
         shell: pwsh
         run: |

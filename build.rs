@@ -1,34 +1,9 @@
-//! Embeds the Windows resources into the executable: application icon,
-//! version information and a manifest (Common Controls v6 so native shell
-//! dialogs such as Properties / Open with get the modern look, per-monitor
-//! DPI awareness, long path support and UTF-8 code page).
+//! Embeds the Windows resources into the executable: application icon and
+//! version information. The manifest comes from GPUI; the released exe gets
+//! `packaging/windows/FileExplorerNext.manifest` instead (long paths, UTF-8).
 
 use std::io::Write;
 use std::path::Path;
-
-const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="FileExplorerNext" type="win32"/>
-  <dependency>
-    <dependentAssembly>
-      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
-        processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
-    </dependentAssembly>
-  </dependency>
-  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
-      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
-      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
-    </windowsSettings>
-  </application>
-  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
-    <application>
-      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
-    </application>
-  </compatibility>
-</assembly>
-"#;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -43,7 +18,6 @@ fn main() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(ico.to_str().unwrap());
-    res.set_manifest(MANIFEST);
     res.set("FileDescription", "File Explorer Next");
     res.set("ProductName", "File Explorer Next");
     res.set("OriginalFilename", "FileExplorerNext.exe");
