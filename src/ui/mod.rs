@@ -230,6 +230,7 @@ fn resizer(pane: Pane) -> AnyElement {
 /// What follows the pointer while files are dragged.
 pub struct DragGhost {
     label: SharedString,
+    count: usize,
     offset: gpui_kit::Point<gpui_kit::Pixels>,
 }
 
@@ -240,31 +241,56 @@ impl DragGhost {
             [one] => crate::util::file_name_of(one),
             many => format!("{} {}", many.len(), crate::i18n::t("items")),
         };
-        DragGhost { label: label.into(), offset }
+        DragGhost { label: label.into(), count: payload.paths.len(), offset }
     }
 }
 
 impl Render for DragGhost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = widgets::pal();
+        let many = self.count > 1;
+        // Ctrl copies (Option on a Mac).
+        let copy = if cfg!(target_os = "macos") { window.modifiers().alt } else { window.modifiers().secondary(cx) };
+        let verb = if copy { crate::i18n::t("Copy") } else { "\u{2192}" };
         // GPUI keeps the element where it was grabbed: bring it next to the
         // pointer.
-        div().pl(self.offset.x + px(14.0)).pt(self.offset.y + px(16.0)).child(
+        div().pl(self.offset.x + px(14.0)).pt(self.offset.y + px(14.0)).child(
             div()
+                .relative()
                 .flex()
                 .items_center()
-                .gap(u(8.0))
-                .px(u(12.0))
+                .gap(u(6.0))
+                .pl(u(10.0))
+                .pr(u(12.0))
                 .h(u(34.0))
-                .rounded(u(10.0))
-                .bg(p.surface_container)
-                .border_1()
-                .border_color(p.outline_variant)
+                .rounded(u(12.0))
+                .bg(p.primary_container)
                 .shadow(theme::popup_shadow())
-                .text_size(u(13.0))
-                .text_color(p.on_surface)
-                .child(icons::icon(icons::ICON_CONTENT_COPY, 18.0, p.primary))
-                .child(self.label.clone()),
+                .text_size(u(12.5))
+                .text_color(p.on_primary_container)
+                .whitespace_nowrap()
+                .child(icons::icon(if many { icons::ICON_FILE_COPY } else { icons::ICON_DRAFT }, 16.0, p.on_primary_container))
+                .child(format!("{verb}  {}", self.label))
+                .when(many, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(u(-8.0))
+                            .right(u(-8.0))
+                            .min_w(u(20.0))
+                            .h(u(20.0))
+                            .px(u(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(p.primary)
+                            .text_size(u(11.0))
+                            .font_weight(theme::SEMIBOLD)
+                            .text_color(p.on_primary)
+                            .child(self.count.to_string()),
+                    )
+                }),
         )
     }
 }
