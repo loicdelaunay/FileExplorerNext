@@ -348,6 +348,8 @@ pub fn apply(p: &Palette, ui_scale: f32, text: TextRendering, cx: &mut gpui_kit:
     th.mono_font_size = u(12.5);
     th.radius = u(10.0);
     th.radius_lg = u(12.0);
+    // Something longer than its pane can be seen, and the bar grabbed.
+    th.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Always;
     let c = &mut th.colors;
     c.background = p.surface_highest;
     c.foreground = p.on_surface;
