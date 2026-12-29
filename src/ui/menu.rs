@@ -220,6 +220,8 @@ pub fn drop_down(
 
 pub fn render(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let build = app.menu.as_ref()?.build.clone();
+    // Turned off for what is behind.
+    widgets::allow_tips(true);
     let entries = build(app, cx);
     let menu = app.menu.as_mut()?;
     if entries.is_empty() {
@@ -239,7 +241,8 @@ pub fn render(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> 
     let place = if under {
         place.attach(target, Anchor::BottomLeft).offset(point(px(0.0), u(1.0)))
     } else {
-        place.attach(target, Anchor::BottomRight)
+        // The pointer is over the menu, not over what is behind (tooltips).
+        place.attach(target, Anchor::BottomRight).offset(point(px(-2.0), px(-2.0)))
     };
     Some(deferred(place.child(list)).with_priority(40).into_any_element())
 }

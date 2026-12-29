@@ -16,14 +16,12 @@ use crate::{updater, util};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, px, AnyElement, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FocusHandle, Hsla, KeyBinding, KeyDownEvent, Pixels, ScrollHandle, SharedString, Stateful, WeakFocusHandle, Window,
+    div, px, AnyElement, BoxShadow, ClickEvent, Context, Div, ElementId, FocusHandle, Hsla, KeyBinding, KeyDownEvent, ScrollHandle, SharedString, Stateful, WeakFocusHandle, Window,
 };
 use parking_lot::Mutex;
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::mem::Discriminant;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1350,18 +1348,8 @@ fn card_header(app: &Shell, op: &OpHandle, v: &OpView, with_errors: bool, cx: &m
         .child(icon(ic, 20.0, color))
         .child(widgets::elided(title).flex_1().pl(u(6.0)).pr(u(6.0)).text_size(u(13.0)).font_weight(SEMIBOLD));
     if v.kind == OpKind::Copy && v.can_zip && !v.external && !v.finished {
-        let at = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-        let place = at.clone();
-        row = row.child(
-            button("more", icons::ICON_MORE_HORIZ, if app.menu.is_none() { t("More options") } else { "" }, true, false)
-                .relative()
-                .child(canvas(move |b, _, _| place.set(b), |_, _, _, _| {}).absolute().inset_0())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    let b = at.get();
-                    menu::open(app, gpui_kit::point(b.left(), b.bottom() + u(4.0)), 330.0, move |_, _| more_menu(id));
-                    cx.notify();
-                })),
-        );
+        let more = button("more", icons::ICON_MORE_HORIZ, t("More options"), true, false);
+        row = row.child(menu::drop_down(more, ("transfer-more", id as usize), 330.0, None, cx, move |_, _| more_menu(id)));
     }
     if transfer && !with_errors {
         let i = if detailed { icons::ICON_EXPAND_LESS } else { icons::ICON_EXPAND_MORE };
