@@ -17,9 +17,9 @@ pub const NEW_WIDTH: f32 = 230.0;
 pub const SORT_WIDTH: f32 = 230.0;
 pub const VIEW_WIDTH: f32 = 290.0;
 const SHOW_WIDTH: f32 = 300.0;
-pub const MORE_WIDTH: f32 = 320.0;
+pub const MORE_WIDTH: f32 = 340.0;
 pub const ITEM_WIDTH: f32 = 300.0;
-pub const BACKGROUND_WIDTH: f32 = 260.0;
+pub const BACKGROUND_WIDTH: f32 = 290.0;
 
 pub fn view_icon(m: ViewMode) -> icons::Icon {
     match m {
