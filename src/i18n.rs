@@ -645,4 +645,5 @@ const FR: &[(&str, &str)] = &[
     ("the downloaded file does not contain the application", "le fichier téléchargé ne contient pas l'application"),
     ("the new version does not start on this system:", "la nouvelle version ne démarre pas sur ce système :"),
     ("This release has no file for this system", "Cette version n'a pas de fichier pour ce système"),
+    ("not a regular file", "ce n'est pas un fichier ordinaire"),
 ];

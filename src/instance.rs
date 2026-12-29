@@ -77,12 +77,23 @@ pub fn forward(args: &[String], activate: bool) -> bool {
         // resident instance bring its window to the front.
         crate::platform::allow_set_foreground(info.pid);
     }
+    let args: Vec<String> = args.iter().map(|a| absolute(a)).collect();
     let payload = serde_json::json!({ "token": info.token, "activate": activate, "args": args });
     if writeln!(s, "{payload}").is_err() {
         return false;
     }
     let mut reply = String::new();
     BufReader::new(&s).read_line(&mut reply).is_ok() && reply.trim() == "ok"
+}
+
+/// The resident instance has its own current folder: `.` or `docs` are given
+/// in full.
+fn absolute(arg: &str) -> String {
+    let p = std::path::Path::new(arg);
+    match std::path::absolute(p) {
+        Ok(full) if p.is_relative() && p.exists() => full.to_string_lossy().into_owned(),
+        _ => arg.to_string(),
+    }
 }
 
 /// Becomes the resident instance: listens for later launches.
@@ -161,5 +172,15 @@ mod tests {
         let b = new_token();
         assert_eq!(a.len(), 32);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn relative_paths_are_forwarded_in_full() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(PathBuf::from(absolute("src")), here.join("src"));
+        assert_eq!(PathBuf::from(absolute(".")), here);
+        for same in ["/select,x", "~", "no such file", "/"] {
+            assert_eq!(absolute(same), same);
+        }
     }
 }

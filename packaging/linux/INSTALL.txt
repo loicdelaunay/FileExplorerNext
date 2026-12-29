@@ -1,0 +1,24 @@
+File Explorer Next for Linux (x86_64)
+
+Try it:       ./FileExplorerNext [folder]
+Install it:   ./install.sh            (for you only, in ~/.local, no root)
+Remove it:    ./install.sh --remove
+
+Its settings are in FileExplorerNext.db, next to the program, and it can
+update itself. The .deb package installs it for every user instead, and is
+updated by installing the next one.
+
+It needs an X11 or Wayland session, libxcb, libxkbcommon, libxkbcommon-x11
+and a graphics driver with Vulkan or OpenGL ES 3 (Mesa has both).
+
+---
+
+File Explorer Next pour Linux (x86_64)
+
+Essayer :     ./FileExplorerNext [dossier]
+Installer :   ./install.sh            (pour vous seul, dans ~/.local, sans root)
+Supprimer :   ./install.sh --remove
+
+Ses réglages sont dans FileExplorerNext.db, à côté du programme, et il peut
+se mettre à jour lui-même. Le paquet .deb l'installe pour tous les
+utilisateurs, et se met à jour en installant le suivant.

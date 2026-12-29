@@ -1,0 +1,6 @@
+"NSDesktopFolderUsageDescription" = "Pour afficher et gérer les fichiers de votre Bureau.";
+"NSDocumentsFolderUsageDescription" = "Pour afficher et gérer les fichiers de votre dossier Documents.";
+"NSDownloadsFolderUsageDescription" = "Pour afficher et gérer les fichiers de votre dossier Téléchargements.";
+"NSRemovableVolumesUsageDescription" = "Pour afficher et gérer les fichiers de vos disques externes.";
+"NSNetworkVolumesUsageDescription" = "Pour afficher et gérer les fichiers de vos volumes réseau.";
+"NSFileProviderDomainUsageDescription" = "Pour afficher et gérer les fichiers de votre stockage en ligne.";

@@ -1367,6 +1367,11 @@ fn copy_file(src: &Path, dst: &Path, len: u64, ctx: &Ctx) -> std::io::Result<Fil
             r => return r.map(|()| FileStatus::Copied),
         }
     }
+    // Reading a pipe or a device could wait forever.
+    #[cfg(unix)]
+    if std::fs::metadata(src).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        return Err(std::io::Error::other(t("not a regular file")));
+    }
     // Small new file: written directly (one operation less, it matters with
     // thousands of them); a resumed copy compares it with the source.
     const SMALL: u64 = 1024 * 1024;
@@ -1450,7 +1455,8 @@ fn set_date(src: &std::fs::Metadata, out: &Path, ctx: &Ctx) {
     } else {
         return;
     };
-    if let (Ok(m), Ok(f)) = (date, std::fs::OpenOptions::new().write(true).open(out)) {
+    // Opened for reading: enough on Unix, and possible for a read-only file.
+    if let (Ok(m), Ok(f)) = (date, std::fs::File::open(out)) {
         let _ = f.set_modified(m);
     }
 }
@@ -2378,6 +2384,22 @@ mod tests {
             go(&[d.join("s/f")], &d.join("t"), true, false, Some(ConflictChoice::Replace), 1);
             assert!(!is_link(&d.join("s/f")) && is_link(&d.join("t/f")));
             assert_eq!(std::fs::read(d.join("real/f")).unwrap(), b"content");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn pipes_are_reported_and_do_not_block() {
+            use std::os::unix::ffi::OsStrExt;
+            let d = tmpdir("links-fifo");
+            write(&d.join("s/dir/a"), b"a");
+            let fifo = std::ffi::CString::new(d.join("s/dir/pipe").as_os_str().as_bytes()).unwrap();
+            // SAFETY: valid C string.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            std::fs::create_dir_all(d.join("t")).unwrap();
+            let st = go(&[d.join("s/dir")], &d.join("t"), true, false, None, 1);
+            assert_eq!(st.lock().failed.len(), 1);
+            assert!(d.join("t/dir/a").exists() && !d.join("t/dir/pipe").exists());
+            assert!(d.join("s/dir/pipe").exists(), "not copied: kept");
             let _ = std::fs::remove_dir_all(&d);
         }
 

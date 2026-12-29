@@ -16,8 +16,6 @@ jobs:
   windows:
     name: Windows (single .exe)
     runs-on: windows-latest
-    permissions:
-      contents: write # upload the exe to the GitHub release
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,42 +32,34 @@ jobs:
           $deps = & $dumpbin /nologo /dependents target\release\FileExplorerNext.exe
           $deps
           if ($deps -match 'VCRUNTIME|MSVCP|ucrtbase|api-ms-win-crt') { throw "FileExplorerNext.exe depends on the C runtime DLLs" }
+      # These names never change: the updater of the installed versions looks for them.
       - name: Prepare release files
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target\release\FileExplorerNext.exe dist\
           $hash = (Get-FileHash dist\FileExplorerNext.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  FileExplorerNext.exe" | Out-File -Encoding ascii dist\FileExplorerNext.exe.sha256
+          "$hash  FileExplorerNext.exe`n" | Out-File -Encoding ascii -NoNewline dist\FileExplorerNext.exe.sha256
           Get-ChildItem dist | Format-Table Name, Length
+      - name: Smoke test
+        shell: bash
+        run: packaging/smoke-test.sh dist/FileExplorerNext.exe smoke/windows.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-windows
+          path: smoke/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: FileExplorerNext-windows-x64
           path: dist/
-      - name: Attach the exe to the GitHub release
-        if: github.event_name == 'release'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/FileExplorerNext.exe dist/FileExplorerNext.exe.sha256 --clobber --repo "${{ github.repository }}"
-      - name: Create the GitHub release for a pushed v* tag
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "${{ github.ref_name }}"
-          $repo = "${{ github.repository }}"
-          gh release view $tag --repo $repo *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist/FileExplorerNext.exe dist/FileExplorerNext.exe.sha256 --clobber --repo $repo
-          } else {
-            gh release create $tag dist/FileExplorerNext.exe dist/FileExplorerNext.exe.sha256 --repo $repo --verify-tag --prerelease --title "File Explorer Next $($tag.TrimStart('v'))" --notes-file docs/RELEASE_NOTES.md
-          }
+          if-no-files-found: error
 
   linux:
-    name: Linux (check + tests)
-    runs-on: ubuntu-latest
+    name: Linux (.tar.gz, .deb)
+    # Not "latest": the binary needs the C library of the system it is made on, or a newer one.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -77,23 +67,87 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install system libraries
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
-      - name: Tests
-        run: cargo test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libwayland-dev \
+            libfontconfig1-dev mesa-vulkan-drivers xvfb imagemagick desktop-file-utils
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+      - name: Build
+        run: cargo build --release
+      - name: Package
+        run: |
+          desktop-file-validate packaging/linux/FileExplorerNext.desktop
+          packaging/linux/package.sh target/release/FileExplorerNext dist
+      - name: Smoke test (the installed package)
+        run: |
+          sudo apt-get install -y ./dist/FileExplorerNext-linux-x86_64.deb
+          xvfb-run -a -s "-screen 0 1440x900x24" packaging/smoke-test.sh /usr/bin/file-explorer-next smoke/linux.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-linux
+          path: smoke/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FileExplorerNext-linux-x86_64
+          path: dist/
+          if-no-files-found: error
 
-  # Automatic release: when a push on the default branch or a work branch
-  # (ccr-*) passes Windows + Linux and no release exists yet for the version
-  # in Cargo.toml, publish "v<version>" with the exe and its checksum (the
-  # notes come from docs/RELEASE_NOTES.md). To ship a new version, bump
-  # `version` in Cargo.toml and push.
-  auto-release:
-    name: Auto release (new version in Cargo.toml)
-    needs: [windows, linux]
+  macos:
+    name: macOS (universal .dmg, .zip)
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0" # oldest one GPUI is made for
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test
+      - name: Build (Intel and Apple processors)
+        run: cargo build --release --target x86_64-apple-darwin --target aarch64-apple-darwin
+      - name: Package
+        run: |
+          packaging/macos/package.sh target/x86_64-apple-darwin/release/FileExplorerNext \
+            target/aarch64-apple-darwin/release/FileExplorerNext dist
+      - name: Smoke test (the application of the zip)
+        run: |
+          ditto -x -k dist/FileExplorerNext-macos-universal.zip unpacked
+          app="unpacked/File Explorer Next.app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/FileExplorerNext" --check
+          packaging/smoke-test.sh "$app/Contents/MacOS/FileExplorerNext" smoke/macos.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-macos
+          path: smoke/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FileExplorerNext-macos-universal
+          path: dist/FileExplorerNext-macos-universal.*
+          if-no-files-found: error
+
+  # Automatic release, only when the three systems succeeded: when a push on
+  # the default branch or a work branch (ccr-*) has a version in Cargo.toml
+  # without a release, publishes "v<version>" with the files of each system
+  # and their checksums (the notes come from docs/RELEASE_NOTES.md). To ship
+  # a new version, bump `version` in Cargo.toml and push. A pushed v* tag or
+  # a release made by hand gets the files too.
+  release:
+    name: Release
+    needs: [windows, linux, macos]
     if: >-
-      github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') &&
-      (github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'ccr-'))
+      github.event_name == 'release' ||
+      (github.event_name == 'push' &&
+       (startsWith(github.ref, 'refs/tags/v') || github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'ccr-')))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -101,19 +155,41 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: FileExplorerNext-windows-x64
+          pattern: FileExplorerNext-*
           path: dist
-      - name: Publish the release if this version is new
+          merge-multiple: true
+      - name: Check the files
+        working-directory: dist
+        run: |
+          ls -l
+          for f in FileExplorerNext.exe FileExplorerNext-macos-universal.{zip,dmg} FileExplorerNext-linux-x86_64.{tar.gz,deb}; do
+            sha256sum --check "$f.sha256"
+          done
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          tag="v$version"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "Release $tag already exists: nothing to do."
-            exit 0
+          repo=(--repo "$GITHUB_REPOSITORY")
+          exists() { gh release view "$1" "${repo[@]}" > /dev/null 2>&1; }
+          create() {
+            local tag=$1; shift
+            gh release create "$tag" dist/* "${repo[@]}" --title "File Explorer Next ${tag#v}" --notes-file docs/RELEASE_NOTES.md "$@"
+            echo "Published $tag"
+          }
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber "${repo[@]}"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            if exists "$GITHUB_REF_NAME"; then
+              gh release upload "$GITHUB_REF_NAME" dist/* --clobber "${repo[@]}"
+            else
+              create "$GITHUB_REF_NAME" --verify-tag --prerelease
+            fi
+          else
+            tag="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+            if exists "$tag"; then
+              echo "Release $tag already exists: nothing to do."
+            else
+              create "$tag" --target "$GITHUB_SHA"
+            fi
           fi
-          gh release create "$tag" dist/FileExplorerNext.exe dist/FileExplorerNext.exe.sha256 \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "File Explorer Next $version" --notes-file docs/RELEASE_NOTES.md
-          echo "Published $tag"

@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=File Explorer Next
+GenericName=File Manager
+GenericName[fr]=Gestionnaire de fichiers
+Comment=Browse and manage your files
+Comment[fr]=Parcourir et gérer vos fichiers
+Exec=file-explorer-next %F
+Icon=file-explorer-next
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=folder;files;explorer;dossier;fichiers;explorateur;
+StartupWMClass=FileExplorerNext
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New window
+Name[fr]=Nouvelle fenêtre
+Exec=file-explorer-next --new-process
