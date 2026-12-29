@@ -139,7 +139,7 @@ pub fn pill_button(id: impl Into<ElementId>, i: Option<Icon>, label: impl Into<S
         .when(enabled, |d| d.hover(move |s| s.bg(layer(0.08))).active(move |s| s.bg(layer(0.12))))
         .when_some(i, |d, i| d.child(icon(i, 20.0, fg)))
         .when(!label.is_empty(), |d| d.child(label))
-        .when(chevron, |d| d.child(icon(icons::ICON_KEYBOARD_ARROW_DOWN, 18.0, fg)))
+        .when(chevron, |d| d.pr(u(10.0)).child(icon(icons::ICON_KEYBOARD_ARROW_DOWN, 18.0, fg)))
 }
 
 pub fn text_button(id: impl Into<ElementId>, i: Option<Icon>, label: &str, chevron: bool, enabled: bool) -> Stateful<Div> {

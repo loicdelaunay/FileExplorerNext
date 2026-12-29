@@ -73,6 +73,9 @@ pub enum AppEvent {
     },
     /// "Quit" of the system's menu (macOS).
     Quit,
+    /// Another line of the menu bar.
+    #[cfg(target_os = "macos")]
+    MenuBar(crate::ui::menus::MenuBar),
     /// Another launch handed over its command line (single instance).
     Activate(Vec<String>),
     /// A copy was cancelled; these top-level items were already copied.
