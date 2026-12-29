@@ -8,16 +8,23 @@ use crate::ui::menu::{self, Entry};
 use crate::ui::theme::{self, blend, rgb, u};
 use crate::ui::widgets::{self, TipExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{canvas, div, px, AnyElement, Bounds, Context, Empty, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, ResizeEdge, Window, WindowControlArea};
+use gpui_kit::{canvas, div, px, AnyElement, Bounds, Context, Empty, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, ResizeEdge, ScrollHandle, Window, WindowControlArea};
 
 pub const HEIGHT: f32 = 42.0;
 /// Room for the three buttons of macOS.
 const TRAFFIC_LIGHTS: f32 = 76.0;
+/// Button of the other systems.
+const CONTROL_WIDTH: f32 = 46.0;
+/// Room for the "+" after the tabs.
+const PLUS_WIDTH: f32 = 48.0;
 
 #[derive(Default)]
 pub struct TitleUi {
     /// Button pressed on the empty part: the window moves with the pointer.
     moving: bool,
+    scroll: ScrollHandle,
+    /// Tab last scrolled to: (id, number of tabs).
+    shown: (u64, usize),
 }
 
 /// A tab being moved.
@@ -57,9 +64,19 @@ pub fn render(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> 
     let maximized = window.is_maximized();
     let mac = cfg!(target_os = "macos");
     let left = if mac && !window.is_fullscreen() { TRAFFIC_LIGHTS } else { 8.0 };
-    let mut tabs = div().h_full().min_w_0().flex().flex_shrink(1.0);
+    let right = if mac { 0.0 } else { 3.0 * CONTROL_WIDTH };
+    let room = f32::from(window.viewport_size().width) / theme::scale() - left - right - PLUS_WIDTH;
+    let width = ((room - 44.0) / app.tabs.len() as f32).clamp(64.0, 240.0);
+    // Maximized, the screen's top-left corner belongs to the first tab.
+    let corner = if maximized && !mac { left } else { 0.0 };
+    // Too many of them: they scroll, to the active one first.
+    let shown = (app.tab().id, app.tabs.len());
+    if std::mem::replace(&mut app.ui_title.shown, shown) != shown {
+        app.ui_title.scroll.scroll_to_item(app.active);
+    }
+    let mut tabs = div().id("tabs").h_full().min_w_0().flex().when(width <= 64.0, |d| d.overflow_x_scroll().track_scroll(&app.ui_title.scroll));
     for i in 0..app.tabs.len() {
-        tabs = tabs.child(tab(app, i, maximized, cx));
+        tabs = tabs.child(tab(app, i, maximized, width, if i == 0 { corner } else { 0.0 }, cx));
     }
     div()
         .id("titlebar")
@@ -86,8 +103,8 @@ pub fn render(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> 
                 }
             }
         }))
-        .child(div().flex_1().min_w_0().h_full().flex().pl(u(left)).child(tabs).child(
-            div().flex_none().w(u(48.0)).h_full().pt(u(3.0)).flex().items_center().justify_center().child(
+        .child(div().flex_1().min_w_0().h_full().flex().pl(u(left - corner)).child(tabs).child(
+            div().flex_none().w(u(PLUS_WIDTH)).h_full().pt(u(6.0)).pl(u(2.0)).flex().items_center().child(
                 widgets::icon_button_sized("new-tab", icons::ICON_ADD, 32.0, 20.0, &format!("{} ({})", t("New tab"), widgets::shortcut("Ctrl+T")), true, false)
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -101,7 +118,8 @@ pub fn render(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> 
         .into_any_element()
 }
 
-fn tab(app: &Shell, i: usize, maximized: bool, cx: &mut Context<Shell>) -> AnyElement {
+/// `corner`: room before the tab where it can be clicked too.
+fn tab(app: &Shell, i: usize, maximized: bool, width: f32, corner: f32, cx: &mut Context<Shell>) -> AnyElement {
     let p = app.pal;
     let active = i == app.active;
     let tab = &app.tabs[i];
@@ -123,9 +141,9 @@ fn tab(app: &Shell, i: usize, maximized: bool, cx: &mut Context<Shell>) -> AnyEl
         .occlude()
         .relative()
         .h_full()
-        .w(u(242.0))
-        .min_w(u(64.0))
-        .flex_shrink(1.0)
+        .flex_none()
+        .w(u(width + 2.0 + corner))
+        .pl(u(corner))
         .pr(u(2.0))
         .when(!maximized, |d| d.mt(u(5.0)).pt(u(1.0)))
         .when(maximized, |d| d.pt(u(6.0)))
@@ -148,7 +166,7 @@ fn tab(app: &Shell, i: usize, maximized: bool, cx: &mut Context<Shell>) -> AnyEl
                 .child(widgets::elided(title).flex_1().pl(u(6.0)).text_size(u(12.5)).text_color(p.on_surface))
                 .child(
                     widgets::icon_button_sized("close", icons::ICON_CLOSE, 24.0, 16.0, "", true, false)
-                        .when(!active, |d| d.invisible().group_hover(group, |s| s.visible()))
+                        .when(!active && width <= 120.0, |d| d.invisible().group_hover(group, |s| s.visible()))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |app, _, _, cx| {
                             cx.stop_propagation();
@@ -247,19 +265,23 @@ fn window_controls(maximized: bool, cx: &mut Context<Shell>) -> AnyElement {
         let close = area == WindowControlArea::Close;
         let hover = if close { rgb(0xC4, 0x2B, 0x1C) } else { p.on_surface.opacity(0.08) };
         let size = if area == WindowControlArea::Max { 15.0 } else { 18.0 };
+        let group = gpui_kit::SharedString::from(tip);
         row = row.child(
             div()
                 .id(("winctl", k))
                 .occlude()
                 .window_control_area(area)
-                .w(u(46.0))
+                .group(group.clone())
+                .w(u(CONTROL_WIDTH))
                 .h_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .hover(move |s| s.bg(hover))
                 .tip(tip)
-                .child(icon(icons::outlined(ic), size, p.on_surface))
+                .child(icon(icons::outlined(ic), size, p.on_surface).when(close, |d| d.group_hover(group.clone(), |s| s.invisible())))
+                // White on the red background.
+                .when(close, |d| d.child(icon(icons::outlined(ic), size, gpui_kit::white()).absolute().invisible().group_hover(group, |s| s.visible())))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 // On Windows the system does it (snap layouts included).
                 .when(!cfg!(windows), |d| {

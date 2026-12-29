@@ -1296,6 +1296,8 @@ impl Shell {
                 }
                 AppEvent::Activate(args) => self.activate(cx, args),
                 AppEvent::Quit => self.cmds.push(Cmd::Quit),
+                #[cfg(target_os = "macos")]
+                AppEvent::MenuBar(line) => crate::ui::menus::run_menu_bar(self, line, cx),
                 AppEvent::CopyCancelled(made) => {
                     if self.dialog.is_none() {
                         self.dialog = Some(Dialog::CancelledCopy(made));
