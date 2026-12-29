@@ -627,4 +627,6 @@ const FR: &[(&str, &str)] = &[
     ("Show where drives are mounted", "Afficher l'emplacement où les lecteurs sont montés"),
     ("Sub-pixel", "Sous-pixel"),
     ("chosen by the system", "choisi par le système"),
+    ("Address bar", "Barre d'adresse"),
+    ("Next tab", "Onglet suivant"),
 ];
