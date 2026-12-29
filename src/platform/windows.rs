@@ -523,29 +523,6 @@ static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
 pub fn set_main_window(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::Relaxed);
-    // Borderless window: ask DWM for Windows 11 rounded corners and the
-    // native drop shadow (errors are ignored on older Windows versions).
-    use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    };
-    use windows::Win32::UI::Controls::MARGINS;
-    let h = HWND(hwnd as *mut core::ffi::c_void);
-    unsafe {
-        let pref = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            h,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &pref as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&pref) as u32,
-        );
-        let m = MARGINS {
-            cxLeftWidth: 1,
-            cxRightWidth: 1,
-            cyTopHeight: 1,
-            cyBottomHeight: 1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(h, &m);
-    }
 }
 
 pub fn has_native_context_menu() -> bool {
@@ -1356,20 +1333,6 @@ fn main_window() -> Option<HWND> {
         let _ = EnumThreadWindows(tid, Some(find), LPARAM(&mut found as *mut isize as isize));
     }
     (found != 0).then_some(HWND(found as *mut core::ffi::c_void))
-}
-
-/// Hides the window (the process keeps running). Returns false if not done.
-pub fn hide_main_window() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
-    match main_window() {
-        Some(h) => {
-            unsafe {
-                let _ = ShowWindow(h, SW_HIDE);
-            }
-            true
-        }
-        None => false,
-    }
 }
 
 /// Shows the (possibly hidden or minimized) window and brings it to the front.

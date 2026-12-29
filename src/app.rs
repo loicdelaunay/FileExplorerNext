@@ -529,6 +529,21 @@ impl Shell {
         });
     }
 
+    /// Runs a call of the system that lasts (dialog, menu, administrator
+    /// prompt) on this thread, but outside of any update: the system handles
+    /// the window's messages meanwhile. `then` gets the result.
+    fn system_call<R: 'static>(&self, cx: &mut Context<Self>, call: impl FnOnce() -> R + 'static, then: impl FnOnce(&mut Shell, R, &mut Context<Shell>) + 'static) {
+        cx.spawn(async move |this, cx| {
+            let res = call();
+            let _ = this.update(cx, |app, cx| {
+                then(app, res, cx);
+                crate::events::request_repaint();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Wakes the interface in `d`, if nothing does before.
     pub fn wake_after(&mut self, d: Duration, cx: &mut Context<Self>) {
         let at = Instant::now() + d;
@@ -582,7 +597,6 @@ impl Shell {
     pub fn activate(&mut self, cx: &mut Context<Self>, args: Vec<String>) {
         let was_hidden = std::mem::replace(&mut self.hidden, false);
         if self.window.is_some() {
-            crate::platform::show_main_window();
             cx.activate(true);
             self.with_window(cx, |_, window, _| window.activate_window());
         } else {
@@ -1598,14 +1612,18 @@ impl Shell {
                 self.open_tab(Location::Folder(p), false);
             }
             Cmd::OpenWith(p) => {
-                if let Err(e) = crate::platform::open_with(&p) {
-                    self.error(t("Error"), e);
-                }
+                self.system_call(cx, move || crate::platform::open_with(&p), |app, res, _| {
+                    if let Err(e) = res {
+                        app.error(t("Error"), e);
+                    }
+                });
             }
             Cmd::RunAsAdmin(p) => {
-                if let Err(e) = crate::platform::run_as_admin(&p) {
-                    self.error(t("Error"), e);
-                }
+                self.system_call(cx, move || crate::platform::run_as_admin(&p), |app, res, _| {
+                    if let Err(e) = res {
+                        app.error(t("Error"), e);
+                    }
+                });
             }
             Cmd::OpenTerminal(p) => crate::platform::open_terminal(&p),
             Cmd::OpenLocation(p) => {
@@ -1752,31 +1770,26 @@ impl Shell {
                 if paths.len() == 1
                     && crate::platform::has_native_properties()
                     && !matches!(self.tab().loc, Location::RecycleBin | Location::Archive { .. })
-                    && crate::platform::show_properties(&paths[0])
                 {
+                    let path = paths[0].clone();
+                    self.system_call(cx, move || crate::platform::show_properties(&path), move |app, shown, _| {
+                        if !shown {
+                            app.show_props(paths);
+                        }
+                    });
                     return;
                 }
-                let entry = if paths.len() == 1 {
-                    FileEntry::from_path(&paths[0]).or_else(|| {
-                        self.tab()
-                            .entries
-                            .iter()
-                            .find(|e| e.path == paths[0])
-                            .cloned()
-                    })
-                } else {
-                    None
-                };
-                self.dialog = Some(self.make_props(paths, entry));
+                self.show_props(paths);
             }
             Cmd::NativeMenu(paths) => {
                 if !paths.is_empty() {
-                    if let Err(e) = crate::platform::show_native_context_menu(&paths) {
-                        self.error(t("Error"), e);
-                    }
-                    self.dirty_dirs.extend(
-                        self.tab().loc.path().map(|p| (p.to_path_buf(), Dirty { first: Instant::now(), last: Instant::now() })),
-                    );
+                    self.system_call(cx, move || crate::platform::show_native_context_menu(&paths), |app, res, _| {
+                        if let Err(e) = res {
+                            app.error(t("Error"), e);
+                        }
+                        let dir = app.tab().loc.path().map(Path::to_path_buf);
+                        app.dirty_dirs.extend(dir.map(|p| (p, Dirty { first: Instant::now(), last: Instant::now() })));
+                    });
                 }
             }
             Cmd::Pin(p) => {
@@ -2237,6 +2250,14 @@ impl Shell {
             }
             Err(e) => self.error(t("Rename"), e),
         }
+    }
+
+    fn show_props(&mut self, paths: Vec<PathBuf>) {
+        let entry = match paths.as_slice() {
+            [p] => FileEntry::from_path(p).or_else(|| self.tab().entries.iter().find(|e| e.path == *p).cloned()),
+            _ => None,
+        };
+        self.dialog = Some(self.make_props(paths, entry));
     }
 
     fn make_props(&self, paths: Vec<PathBuf>, entry: Option<FileEntry>) -> Dialog {
