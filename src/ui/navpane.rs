@@ -163,7 +163,9 @@ fn layout(app: &Shell) -> Layout<'_> {
         l.top(What::Pin(i));
         l.children(pin, 1);
     }
-    l.separator();
+    if !app.pins.is_empty() {
+        l.separator();
+    }
     l.top(What::ThisPc);
     if app.tree.this_pc_expanded {
         for d in app.visible_drives() {
