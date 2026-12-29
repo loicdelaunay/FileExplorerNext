@@ -20,12 +20,6 @@ pub enum StartPage {
     ThisPc,
 }
 
-/// A value this version does not know (written by another one) is replaced
-/// by the default instead of losing every setting.
-fn or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
-}
-
 /// How text is drawn (Options > Appearance).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextRendering {
@@ -187,7 +181,6 @@ pub struct Settings {
     /// PDF preview quality: 0 fast, 1 normal, 2 high, 3 maximum.
     pub pdf_quality: u8,
     /// Text rendering ("antialiasing"); System = Windows settings (ClearType).
-    #[serde(deserialize_with = "or_default")]
     pub text_rendering: TextRendering,
     // --- Compression (right-click > Compress) ---
     pub compress_format: crate::compress::Format,
@@ -198,7 +191,6 @@ pub struct Settings {
     pub compress_solid: bool,
     pub compress_encrypt_names: bool,
     // --- Graphics card ---
-    #[serde(deserialize_with = "or_default")]
     pub gpu_mode: GpuMode,
     /// Last start that looked at the error log (unix time).
     pub crash_seen: i64,
@@ -312,9 +304,19 @@ const KEY: &str = "settings.v1";
 
 impl Settings {
     pub fn load() -> Settings {
-        crate::db::get_setting(KEY)
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        crate::db::get_setting(KEY).and_then(|s| Settings::parse(&s)).unwrap_or_default()
+    }
+
+    /// A value this version does not know (written by another one) is
+    /// replaced by its default; the other settings are kept.
+    fn parse(json: &str) -> Option<Settings> {
+        use serde_json::{from_str, from_value, Map, Value};
+        if let Ok(s) = from_str(json) {
+            return Some(s);
+        }
+        let mut saved: Map<String, Value> = from_str(json).ok()?;
+        saved.retain(|k, v| from_value::<Settings>(Value::Object(Map::from_iter([(k.clone(), v.clone())]))).is_ok());
+        from_value(Value::Object(saved)).ok()
     }
 
     pub fn save(&self) {
@@ -455,5 +457,35 @@ impl Settings {
             parallel: if self.copy_parallel { self.copy_parallel_threads.clamp(2, 64) } else { 1 },
             fast_delete: self.delete_fast,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_of_older_versions() {
+        let load = |extra: &str| Settings::parse(&format!(r#"{{"theme":"Dark","tabs":["/a","/b"],{extra},"copy_buffer_kb":1024,"ui_scale":1.25}}"#)).unwrap();
+        for extra in [
+            r#""text_rendering":"Sharp""#,
+            r#""text_rendering":"Unhinted","gpu_mode":"Named","gpu_name":"NVIDIA""#,
+            r#""gpu_mode":{"Adapter":{"name":"NVIDIA"}}"#,
+            r#""default_view":"Unknown","columns":3"#,
+        ] {
+            let s = load(extra);
+            let expected = Settings { theme: ThemePref::Dark, tabs: vec!["/a".into(), "/b".into()], copy_buffer_kb: 1024, ui_scale: 1.25, ..Settings::default() };
+            assert_eq!(s, expected, "{extra}");
+        }
+        // Known values stay.
+        assert_eq!(load(r#""text_rendering":"Smooth","gpu_mode":"LowPower","gpu_name":"""#).gpu_mode, GpuMode::LowPower);
+        assert_eq!(load(r#""text_rendering":"ClearType","gpu_mode":"Named""#).text_rendering, TextRendering::ClearType);
+        assert_eq!(Settings::parse("not JSON"), None);
+    }
+
+    #[test]
+    fn settings_survive_a_save() {
+        let s = Settings { text_rendering: TextRendering::Smooth, gpu_mode: GpuMode::HighPerformance, lang: Some(Lang::Fr), ..Settings::default() };
+        assert_eq!(Settings::parse(&serde_json::to_string(&s).unwrap()), Some(s));
     }
 }
