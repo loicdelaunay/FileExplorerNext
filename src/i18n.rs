@@ -83,6 +83,7 @@ const FR: &[(&str, &str)] = &[
     ("Text Document", "Document texte"),
     ("Cut", "Couper"),
     ("Copy", "Copier"),
+    ("Move", "Déplacer"),
     ("Paste", "Coller"),
     ("Rename", "Renommer"),
     ("Share", "Partager"),
