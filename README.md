@@ -18,7 +18,7 @@ Dernière version : **[Releases](https://github.com/loicdelaunay/FileExplorerNex
 |---|---|---|
 | **Windows** 10/11 x64 | `FileExplorerNext.exe` | Aucune : copier l'exe où vous voulez et le lancer. `FileExplorerNext.db` est créé à côté. |
 | **macOS** 12 ou plus récent (Apple Silicon et Intel) | `FileExplorerNext-macos-universal.dmg` | Ouvrir l'image et glisser l'application dans *Applications*, puis voir ci-dessous. |
-| **Linux** x86_64 (glibc 2.39, X11 ou Wayland) | `FileExplorerNext-linux-x86_64.deb` ou `.tar.gz` | `sudo apt install ./FileExplorerNext-linux-x86_64.deb`, ou décompresser et lancer `./install.sh` (dans `~/.local`, sans root). |
+| **Linux** x86_64 (Ubuntu 24.04, Debian 13 ou équivalent ; X11 ou Wayland) | `FileExplorerNext-linux-x86_64.deb` ou `.tar.gz` | `sudo apt install ./FileExplorerNext-linux-x86_64.deb`, ou décompresser et lancer `./install.sh` (dans `~/.local`, sans root). |
 
 Un fichier `.sha256` accompagne chaque fichier.
 
