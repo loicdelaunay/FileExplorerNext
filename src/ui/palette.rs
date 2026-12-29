@@ -7,10 +7,15 @@ use crate::events::{emit, AppEvent};
 use crate::i18n::t;
 use crate::model::{FileEntry, Location, ViewMode};
 use crate::settings::ThemePref;
-use crate::ui::icons::{self, Icon};
-use crate::ui::theme;
+use crate::ui::field::Field;
+use crate::ui::icons::{self, icon, Icon};
+use crate::ui::theme::{self, u, SEMIBOLD};
+use crate::ui::widgets;
 use crate::util;
-use gpui_kit::{AnyElement, Context, Hsla, KeyDownEvent, Window};
+use gpui_kit::component::input::{InputEvent, MoveDown, MoveUp};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::prelude::*;
+use gpui_kit::{div, px, AnyElement, ClickEvent, Context, Hsla, KeyDownEvent, MouseButton, ScrollHandle, SharedString, Window};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -75,7 +80,6 @@ pub struct PaletteState {
     pub index: Vec<Item>,
     pub req: u64,
     pub built_for: Option<String>,
-    pub focus: bool,
     pub scroll_to_sel: bool,
     /// Background walk of every drive (after the index results).
     pub pc: Vec<(u8, usize, Item)>,
@@ -85,6 +89,8 @@ pub struct PaletteState {
     pub pc_cancel: Option<Arc<AtomicBool>>,
     pub pc_progress: Option<crate::deepsearch::Progress>,
     pub edited: Instant,
+    field: Option<Field>,
+    scroll: ScrollHandle,
 }
 
 impl Default for PaletteState {
@@ -96,7 +102,6 @@ impl Default for PaletteState {
             index: Vec::new(),
             req: 0,
             built_for: None,
-            focus: false,
             scroll_to_sel: false,
             pc: Vec::new(),
             pc_keys: Default::default(),
@@ -105,6 +110,8 @@ impl Default for PaletteState {
             pc_cancel: None,
             pc_progress: None,
             edited: Instant::now(),
+            field: None,
+            scroll: ScrollHandle::new(),
         }
     }
 }
@@ -275,7 +282,6 @@ pub fn on_pc_progress(app: &mut Shell, req: u64, progress: crate::deepsearch::Pr
 pub fn open(app: &mut Shell, prefix: &str) {
     let mut ps = PaletteState::default();
     ps.query = prefix.to_string();
-    ps.focus = true;
     app.palette = Some(ps);
 }
 
@@ -443,7 +449,7 @@ fn rebuild(app: &mut Shell) {
                         icon,
                         color: None,
                         title: label.to_string(),
-                        subtitle: sc.to_string(),
+                        subtitle: widgets::shortcut(sc),
                         kind: t("Command"),
                         action: Action::Command(c),
                     })
@@ -634,19 +640,230 @@ fn run(app: &mut Shell, item: &Item, alt: bool) {
     }
 }
 
+fn close(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    app.palette = None;
+    app.focus.focus(window, cx);
+    cx.notify();
+}
+
+/// Closes the palette and does what the chosen line says.
+fn choose(app: &mut Shell, k: usize, alt: bool, window: &mut Window, cx: &mut Context<Shell>) {
+    let Some(item) = app.palette.as_ref().and_then(|ps| ps.items().nth(k).cloned()) else { return };
+    close(app, window, cx);
+    run(app, &item, alt);
+    app.flush(cx);
+    crate::events::request_repaint();
+}
+
+/// Highlights the next or previous line.
+fn step(app: &mut Shell, down: bool, cx: &mut Context<Shell>) {
+    let Some(ps) = app.palette.as_mut() else { return };
+    let n = ps.len();
+    if n > 0 {
+        ps.sel = if down { (ps.sel + 1) % n } else { (ps.sel + n - 1) % n };
+        ps.scroll_to_sel = true;
+        cx.notify();
+    }
+}
+
 /// Keyboard while the palette is open (its text field has the focus).
 /// Returns whether the key was used.
 pub fn on_key(app: &mut Shell, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Shell>) -> bool {
-    let _ = cx;
-    if ev.keystroke.key == "escape" {
-        app.palette = None;
-        app.focus.focus(window, cx);
-        return true;
+    let m = ev.keystroke.modifiers;
+    let plain = !m.modified();
+    match ev.keystroke.key.as_str() {
+        "escape" => close(app, window, cx),
+        "up" if plain => step(app, false, cx),
+        "down" if plain => step(app, true, cx),
+        "enter" if plain || (m.secondary(cx) && m.number_of_modifiers() == 1) => {
+            // The query may have changed since the last redraw.
+            refresh(app);
+            let sel = app.palette.as_ref().map_or(0, |ps| ps.sel);
+            choose(app, sel, !plain, window, cx);
+        }
+        _ => return false,
     }
-    false
+    true
 }
 
-pub fn render(app: &mut Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyElement> {
+/// Rebuilds the results when the text changed.
+fn refresh(app: &mut Shell) {
+    if app.palette.as_ref().is_some_and(|ps| ps.built_for.as_deref() != Some(ps.query.as_str())) {
+        rebuild(app);
+    }
+}
+
+fn on_field(app: &mut Shell, ev: &InputEvent, text: SharedString, _: &mut Window, _: &mut Context<Shell>) {
+    let Some(ps) = app.palette.as_mut() else { return };
+    if matches!(ev, InputEvent::Change) && ps.query != text.as_ref() {
+        ps.query = text.to_string();
+        ps.sel = 0;
+        ps.scroll.set_offset(Default::default());
+    }
+}
+
+const ROW: f32 = 44.0;
+const LIST_MAX: f32 = 430.0;
+
+pub fn render(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
     app.palette.as_ref()?;
-    None
+    refresh(app);
+    maybe_start_pc(app, cx);
+    let p = app.pal;
+    let menu_open = app.menu.is_some();
+    let ps = app.palette.as_mut()?;
+    if ps.field.is_none() {
+        let field = Field::new(&ps.query, t("Search files, folders and places… (> for commands)"), window, cx, on_field);
+        let end = ps.query.len();
+        field.select(end..end, cx);
+        ps.field = Some(field);
+    }
+    let field = ps.field.as_ref()?;
+    if !menu_open && !field.is_focused(window, cx) {
+        field.focus(window, cx);
+    }
+    let input = field.input().appearance(false).text_size(u(if ps.query.is_empty() { 13.5 } else { 15.0 })).px_0().text_color(p.on_surface);
+
+    // Results, with a heading before the index and the whole-PC ones.
+    let local = ps.local.len();
+    let index_end = local + ps.index.len();
+    let total = ps.len();
+    let sel = ps.sel;
+    let mut lines: Vec<AnyElement> = Vec::with_capacity(total + 2);
+    let mut sel_line = 0;
+    let heading = |text: &'static str| {
+        div().flex_none().h(u(22.0)).px(u(12.0)).flex().items_center().text_size(u(11.0)).font_weight(SEMIBOLD).text_color(p.on_surface_variant).child(text).into_any_element()
+    };
+    for (k, it) in ps.items().enumerate() {
+        if k == local && k > 0 && k < index_end {
+            lines.push(heading(t("Search index")));
+        }
+        if k == index_end {
+            lines.push(heading(t("Everywhere on this PC")));
+        }
+        if k == sel {
+            sel_line = lines.len();
+        }
+        lines.push(line(k, it, k == sel, cx));
+    }
+    if std::mem::take(&mut ps.scroll_to_sel) {
+        ps.scroll.scroll_to_item(sel_line);
+    }
+    let no_result = total == 0 && !ps.query.trim().is_empty();
+    let status = pc_status_text(ps);
+    let list = div()
+        .relative()
+        .w_full()
+        .child(div().id("palette-list").w_full().max_h(u(LIST_MAX)).overflow_y_scroll().track_scroll(&ps.scroll).flex().flex_col().children(lines))
+        .vertical_scrollbar(&ps.scroll);
+
+    let hint = format!(
+        "↑↓ {}   ↵ {}   {} {}   Échap/Esc {}",
+        t("Navigate"),
+        t("Open"),
+        widgets::shortcut("Ctrl+↵"),
+        t("Open file location"),
+        t("Close")
+    );
+    let screen = f32::from(window.viewport_size().width) / theme::scale();
+    let width = (screen - 80.0).clamp(320.0, 680.0);
+    let palette = div()
+        .id("quick-palette")
+        .occlude()
+        .absolute()
+        .top(u(52.0))
+        .left(u((screen - width) / 2.0))
+        .w(u(width))
+        .p(u(8.0))
+        .flex()
+        .flex_col()
+        .rounded(u(16.0))
+        .bg(p.surface_high)
+        .border(px(1.0))
+        .border_color(p.outline_variant.opacity(0.6))
+        .shadow(theme::dialog_shadow())
+        // The focus stays in the text field.
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_mouse_down_out(cx.listener(|app, _, window, cx| {
+            // A menu opened from the text field is on top.
+            if app.menu.is_none() {
+                close(app, window, cx);
+            }
+        }))
+        // Before the text field, which would use them.
+        .capture_action(cx.listener(|app, _: &MoveUp, _, cx| {
+            step(app, false, cx);
+            cx.stop_propagation();
+        }))
+        .capture_action(cx.listener(|app, _: &MoveDown, _, cx| {
+            step(app, true, cx);
+            cx.stop_propagation();
+        }))
+        .child(
+            div()
+                .flex_none()
+                .h(u(44.0))
+                .pl(u(12.0))
+                .pr(u(10.0))
+                .flex()
+                .items_center()
+                .gap(u(12.0))
+                .rounded(u(12.0))
+                .bg(p.surface_lowest)
+                .child(icon(icons::ICON_SEARCH, 20.0, p.primary))
+                .child(div().flex_1().min_w_0().h(u(36.0)).flex().items_center().child(input)),
+        )
+        .child(div().flex_none().h(u(8.0)))
+        .when(no_result, |d| d.child(div().flex_none().py(u(6.0)).text_color(p.on_surface_variant).child(t("No results"))))
+        .when(total > 0, |d| d.child(list))
+        .when_some(status, |d, (text, running)| {
+            d.child(
+                div()
+                    .flex_none()
+                    .pt(u(14.0))
+                    .pb(u(8.0))
+                    .px(u(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(u(8.0))
+                    .text_size(u(11.5))
+                    .text_color(p.on_surface_variant)
+                    .child(if running { widgets::spinner("palette-pc", 13.0) } else { icon(icons::ICON_CHECK, 14.0, p.primary).into_any_element() })
+                    .child(widgets::elided(text).flex_1()),
+            )
+        })
+        .child(div().flex_none().pt(u(8.0)).text_size(u(11.0)).text_color(p.on_surface_variant).truncate().child(hint));
+    Some(palette.into_any_element())
+}
+
+fn line(k: usize, it: &Item, selected: bool, cx: &mut Context<Shell>) -> AnyElement {
+    let p = widgets::pal();
+    let fg = if selected { p.on_secondary_container } else { p.on_surface };
+    let kind = if selected { format!("{}  ↵", it.kind) } else { it.kind.to_string() };
+    div()
+        .id(("palette-line", k))
+        .flex_none()
+        .w_full()
+        .h(u(ROW))
+        .pl(u(12.0))
+        .pr(u(12.0))
+        .flex()
+        .items_center()
+        .gap(u(12.0))
+        .rounded(u(10.0))
+        .when(selected, |d| d.bg(p.secondary_container))
+        .when(!selected, |d| d.hover(|s| s.bg(p.hover())))
+        .child(icon(it.icon, 20.0, it.color.unwrap_or(p.on_surface_variant)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(widgets::elided(it.title.clone()).text_size(u(13.5)).text_color(fg))
+                .when(!it.subtitle.is_empty(), |d| d.child(widgets::elided(it.subtitle.clone()).text_size(u(11.5)).text_color(p.on_surface_variant))),
+        )
+        .child(div().flex_none().w(u(86.0)).text_right().whitespace_nowrap().text_size(u(11.5)).text_color(p.on_surface_variant).child(kind))
+        .on_click(cx.listener(move |app, ev: &ClickEvent, window, cx| choose(app, k, ev.modifiers().secondary(cx), window, cx)))
+        .into_any_element()
 }

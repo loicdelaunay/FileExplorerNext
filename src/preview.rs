@@ -40,11 +40,14 @@ const TEXT_MAX: usize = 128 * 1024;
 pub struct DocRes {
     pub max_px: u32,
     pub max_pixels: u64,
+    /// Room for the picture, in physical pixels: photos are reduced to it
+    /// (the graphics card alone would make them grainy).
+    pub view: (u32, u32),
 }
 
 impl Default for DocRes {
     fn default() -> Self {
-        DocRes { max_px: PREVIEW_MAX, max_pixels: 12_000_000 }
+        DocRes { max_px: PREVIEW_MAX, max_pixels: 12_000_000, view: (PREVIEW_MAX, PREVIEW_MAX) }
     }
 }
 
@@ -66,7 +69,7 @@ pub fn request(path: PathBuf, ext: String, size: u64, offline: bool, page: usize
             let data = if offline {
                 // Never hydrate cloud placeholders just to preview them.
                 match crate::platform::shell_image(&path, 1024, false) {
-                    Some(si) => PreviewData::Image { w: si.w, h: si.h, rgba: si.rgba, orig: None, page: None },
+                    Some(si) => shell_picture(si, res),
                     None => PreviewData::Unsupported { dims: None },
                 }
             } else {
@@ -97,7 +100,10 @@ fn load(path: &PathBuf, ext: &str, size: u64, page: usize, res: DocRes) -> Previ
     }
     if FileKind::is_builtin_image(ext) {
         let orig = crate::imaging::dimensions(path);
-        if let Some(img) = crate::imaging::decode_scaled(path, ext, PREVIEW_MAX) {
+        let side = res.view.0.max(res.view.1).clamp(64, PREVIEW_MAX);
+        if let Some(img) = crate::imaging::decode_scaled(path, ext, side) {
+            let orig = orig.or(Some(img.dimensions()));
+            let img = reduce(img, res.view);
             return PreviewData::Image {
                 w: img.width(),
                 h: img.height(),
@@ -109,13 +115,7 @@ fn load(path: &PathBuf, ext: &str, size: u64, page: usize, res: DocRes) -> Previ
     }
     if matches!(kind, FileKind::Image | FileKind::RawImage | FileKind::Video | FileKind::Pdf) {
         if let Some(si) = crate::platform::shell_image(path, 1024, false) {
-            return PreviewData::Image {
-                w: si.w,
-                h: si.h,
-                rgba: si.rgba,
-                orig: None,
-                page: None,
-            };
+            return shell_picture(si, res);
         }
     }
     if is_texty(kind, ext) && size < 64 * 1024 * 1024 {
@@ -132,6 +132,28 @@ fn load(path: &PathBuf, ext: &str, size: u64, page: usize, res: DocRes) -> Previ
         }
     }
     PreviewData::Unsupported { dims: None }
+}
+
+/// Reduces a picture much larger than the room it is shown in.
+fn reduce(img: image::RgbaImage, view: (u32, u32)) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let scale = (view.0 as f32 / w.max(1) as f32).min(view.1 as f32 / h.max(1) as f32);
+    if scale > 0.8 {
+        return img;
+    }
+    let side = |v: u32| ((v as f32 * scale).round() as u32).max(1);
+    image::imageops::thumbnail(&img, side(w), side(h))
+}
+
+fn shell_picture(si: crate::platform::ShellImage, res: DocRes) -> PreviewData {
+    let orig = Some((si.w, si.h));
+    match image::RgbaImage::from_raw(si.w, si.h, si.rgba) {
+        Some(img) => {
+            let img = reduce(img, res.view);
+            PreviewData::Image { w: img.width(), h: img.height(), rgba: img.into_raw(), orig, page: None }
+        }
+        None => PreviewData::Unsupported { dims: None },
+    }
 }
 
 /// Decodes the beginning of a text file like the editor does (UTF-8, BOM,
@@ -165,7 +187,17 @@ fn is_texty(kind: FileKind, ext: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::decode_text;
+    use super::{decode_text, reduce};
+
+    #[test]
+    fn photos_fit_the_pane() {
+        let img = |w, h| image::RgbaImage::new(w, h);
+        assert_eq!(reduce(img(1600, 1200), (320, 700)).dimensions(), (320, 240));
+        assert_eq!(reduce(img(300, 1500), (320, 750)).dimensions(), (150, 750));
+        // Small or nearly the right size: untouched.
+        assert_eq!(reduce(img(64, 64), (320, 700)).dimensions(), (64, 64));
+        assert_eq!(reduce(img(350, 200), (320, 700)).dimensions(), (350, 200));
+    }
 
     #[test]
     fn truncated_text_keeps_its_encoding() {
