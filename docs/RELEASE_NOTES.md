@@ -1,6 +1,26 @@
-**File Explorer Next 0.12.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3.
+**File Explorer Next 0.13.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3, pour **Windows, macOS et Linux**.
 
-Les versions 0.2.0 et suivantes se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+| Système | Fichier à télécharger |
+|---|---|
+| Windows 10/11 | `FileExplorerNext.exe` |
+| macOS 12+ (Apple Silicon et Intel) | `FileExplorerNext-macos-universal.dmg` |
+| Linux x86_64 | `FileExplorerNext-linux-x86_64.deb` ou `.tar.gz` |
+
+Les versions déjà installées se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
+
+**Premier lancement sur Mac** : l'application n'a pas de signature de développeur Apple, macOS la bloque la première fois. Après avoir essayé de l'ouvrir, aller dans *Réglages Système → Confidentialité et sécurité → Ouvrir quand même*. Pour la Corbeille et les dossiers protégés, l'autoriser aussi dans *Accès complet au disque*.
+
+## Nouveautés de la 0.13.0
+
+- **Disponible sur macOS et Linux**, avec la même interface et les mêmes fonctions : raccourcis avec ⌘, barre de menus, Corbeille du Finder, applications affichées avec leur icône, miniatures du système, lancement à l'ouverture de session. Copie instantanée sur un même disque quand il le permet (APFS, Btrfs…).
+- **Nouveau moteur d'affichage** : toute l'interface est réécrite avec GPUI, dessinée par la carte graphique et seulement quand quelque chose change. L'aspect, les réglages, les onglets et les favoris sont conservés.
+- **Mise à jour automatique sur les trois systèmes** : la nouvelle version est essayée avant de remplacer l'ancienne sous macOS et Linux.
+- **Améliorations** :
+  - favoris réorganisables par glisser-déposer ;
+  - adresse : choix d'une suggestion avec les flèches ;
+  - dialogues utilisables au clavier (Tab, Entrée, Échap), et *Enregistrer les modifications ?* ne perd plus le texte si on clique à côté ou si une erreur s'affiche en même temps ;
+  - recherche dans un dossier caché ou un lien d'un emplacement indexé : elle ne trouvait rien.
+- **Ce qui change** : la carte graphique se choisit entre *Automatique*, *Économie d'énergie* et *Hautes performances* (plus par son nom), sous Windows seulement ; le rendu du texte a trois choix au lieu de cinq. Un ancien réglage qui n'existe plus revient à sa valeur par défaut, les autres sont gardés.
 
 ## Nouveautés de la 0.12.0
 

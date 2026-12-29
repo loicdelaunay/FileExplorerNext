@@ -1,8 +1,9 @@
 # File Explorer Next
 
-Un clone de l'**Explorateur de fichiers de Windows 11** écrit en **Rust**, avec une interface
-**Material Design 3**, pensé pour être **instantané** : un seul `.exe`, une base **SQLite**
-à côté pour le cache et l'index, et tout le travail lourd fait en multithread.
+Un clone de l'**Explorateur de fichiers de Windows 11** pour **Windows, macOS et Linux**, écrit en
+**Rust** avec une interface **Material Design 3** dessinée par la carte graphique
+([GPUI](https://github.com/longbridge/gpui-kit)). Pensé pour être **instantané** : un seul programme, une base
+**SQLite** pour le cache et l'index, et tout le travail lourd fait en multithread.
 
 | Clair — vue Détails + volet Détails | Sombre — Grandes icônes (miniatures) + volet de visualisation |
 |---|---|
@@ -11,30 +12,41 @@ Un clone de l'**Explorateur de fichiers de Windows 11** écrit en **Rust**, avec
 
 ## Téléchargement
 
-Dernière version : **[Releases](https://github.com/loicdelaunay/FileExplorerNext/releases)** →
-`FileExplorerNext.exe` (Windows 10/11 x64, aucune installation ni dépendance : copier l'exe où
-vous voulez et le lancer ; `FileExplorerNext.db` sera créé à côté). Un fichier `.sha256`
-accompagne chaque exe.
+Dernière version : **[Releases](https://github.com/loicdelaunay/FileExplorerNext/releases)**.
+
+| Système | Fichier | Installation |
+|---|---|---|
+| **Windows** 10/11 x64 | `FileExplorerNext.exe` | Aucune : copier l'exe où vous voulez et le lancer. `FileExplorerNext.db` est créé à côté. |
+| **macOS** 12 ou plus récent (Apple Silicon et Intel) | `FileExplorerNext-macos-universal.dmg` | Ouvrir l'image et glisser l'application dans *Applications*, puis voir ci-dessous. |
+| **Linux** x86_64 (glibc 2.39, X11 ou Wayland) | `FileExplorerNext-linux-x86_64.deb` ou `.tar.gz` | `sudo apt install ./FileExplorerNext-linux-x86_64.deb`, ou décompresser et lancer `./install.sh` (dans `~/.local`, sans root). |
+
+Un fichier `.sha256` accompagne chaque fichier.
+
+**Premier lancement sur Mac** : l'application n'a pas de signature de développeur Apple (compte payant), macOS la bloque
+donc la première fois. Après avoir essayé de l'ouvrir : *Réglages Système → Confidentialité et sécurité → Ouvrir quand même*.
+Pour voir la Corbeille et tous les dossiers, l'ajouter aussi dans *Confidentialité et sécurité → Accès complet au disque*
+(macOS peut le redemander après une mise à jour).
 
 ### Mise à jour automatique
 
 À partir de la version 0.2.0, l'application vérifie les [Releases GitHub](https://github.com/loicdelaunay/FileExplorerNext/releases)
 au démarrage (au plus toutes les 6 heures, en arrière-plan) et propose la nouvelle version avec ses
 notes : **Installer et redémarrer**, *Plus tard*, *Ignorer cette version* ou *Voir sur GitHub*.
-L'installation télécharge le nouvel exe à côté de l'actuel, **vérifie son SHA-256** avec le fichier
-`.sha256` de la release, remplace l'exe (l'ancien est renommé en `.old` puis supprimé au lancement
-suivant, avec retour arrière en cas d'échec) et relance l'application ; les onglets sont restaurés.
+L'installation télécharge le fichier du système à côté du programme actuel, **vérifie son SHA-256** avec le fichier
+`.sha256` de la release, remplace le programme (l'exe sous Windows, l'application entière sous macOS, le binaire sous
+Linux ; retour arrière en cas d'échec) et relance l'application ; les onglets sont restaurés. Installée par le `.deb`,
+elle propose le nouveau paquet au lieu de se remplacer.
 Options → Avancé → *Mises à jour* : vérification automatique, préversions incluses ou non, bouton
 *Rechercher les mises à jour* (aussi dans Ctrl+K → `>`). HTTPS via le magasin de certificats du
 système et la variable `HTTPS_PROXY` si elle est définie.
 
-**Publier une version** : augmenter `version` dans `Cargo.toml` (la version doit être supérieure à celle des exe installés), mettre à jour `docs/RELEASE_NOTES.md`, pousser. Quand les jobs Windows et Linux passent sur la branche par défaut ou une branche `ccr-*`, le job *Auto release* publie automatiquement la release `vX.Y.Z` avec `FileExplorerNext.exe` et `FileExplorerNext.exe.sha256` (les deux fichiers dont l'auto-update a besoin) ; rien n'est fait si cette version est déjà publiée. Pousser un tag `v*` ou publier une release à la main fonctionne toujours. `FEN_UPDATE_FROM=0.0.1` fait croire à l'application qu'elle est plus ancienne, pour essayer la mise à jour.
+**Publier une version** : augmenter `version` dans `Cargo.toml` (la version doit être supérieure à celle des exe installés), mettre à jour `docs/RELEASE_NOTES.md`, pousser. Quand les jobs Windows, Linux et macOS passent tous les trois sur la branche par défaut ou une branche `ccr-*`, le job *Release* publie automatiquement `vX.Y.Z` avec les fichiers des trois systèmes et leurs sommes de contrôle ; rien n'est fait si cette version est déjà publiée. Pousser un tag `v*` ou publier une release à la main fonctionne toujours. `FEN_UPDATE_FROM=0.0.1` fait croire à l'application qu'elle est plus ancienne, pour essayer la mise à jour.
 
 ## Points forts
 
 | | |
 |---|---|
-| **Un seul exécutable** | `FileExplorerNext.exe` (SQLite compilé dedans, polices d'icônes Material Symbols intégrées, icône + manifeste Windows embarqués). La base `FileExplorerNext.db` est créée **à côté de l'exe** (repli sur `%LOCALAPPDATA%\FileExplorerNext` si le dossier n'est pas accessible en écriture). |
+| **Un seul exécutable** | Un seul fichier (SQLite compilé dedans, polices d'icônes Material Symbols intégrées, icône + manifeste Windows embarqués). La base `FileExplorerNext.db` est créée **à côté de l'exe** (repli sur `%LOCALAPPDATA%\FileExplorerNext` si le dossier n'est pas accessible en écriture ; dans `~/Library/Application Support` sous macOS). |
 | **Affichage instantané** | Le contenu d'un dossier déjà visité s'affiche immédiatement depuis le cache (mémoire LRU, puis SQLite) pendant que le vrai listing tourne en arrière-plan ; les gros dossiers s'affichent par lots dès les premières millisecondes. Vues **virtualisées** : seuls les éléments visibles sont dessinés (testé avec 50 000 fichiers dans un dossier). |
 | **Multithread** | Pool de threads pour le listing, pool pour les miniatures (1 par cœur), indexeur parallèle, thread d'écriture SQLite dédié (WAL), recherche parallèle (rayon + recherche SIMD), opérations de fichiers en arrière-plan. L'interface ne bloque jamais. |
 | **Aperçu d'images rapide** | Les JPEG sont décodés directement à taille réduite (mise à l'échelle dans le domaine DCT : 1/2, 1/4, 1/8), avec respect de l'orientation EXIF. Les miniatures sont mises en cache dans SQLite (format QOI) et rechargées sans décodage. File d'attente **LIFO** : ce qui est à l'écran passe en premier. Sous Windows, les vidéos, PDF, RAW, HEIC… passent par le fournisseur de miniatures du système (`IShellItemImageFactory`, le même que l'Explorateur), et les `.exe`/`.lnk` affichent leur vraie icône. |
@@ -97,16 +109,20 @@ système et la variable `HTTPS_PROXY` si elle est définie.
   - *Affichage* : vue par défaut, fichiers cachés, fichiers protégés du système, extensions, cases à cocher, affichage compact, toujours des icônes, icône du type sur les miniatures, chemin complet dans la barre de titre, lettres de lecteurs, lecteurs vides, infobulles, gestionnaires d'aperçu, barre d'état, fichiers NTFS compressés (bleu) / chiffrés (vert) en couleur, frappe dans la vue (sélectionner l'élément ou taper dans la recherche) ;
   - *Navigation* : volet de navigation, favoris, développer jusqu'au dossier ouvert ;
   - *Recherche* : utilisation de l'index, inclusion des répertoires système, emplacements indexés ;
-  - *Apparence* : thème clair / sombre / système, couleur d'accent (dont celle de Windows), langue (français / anglais, détection automatique), échelle, **rendu du texte** : *Système* (par défaut : suit Windows, ClearType et son contraste), *ClearType* (net, aligné sur les pixels, un peu plus foncé), *Lissé*, *Net (pixel perfect)*, *Sans hinting* ;
-  - *Avancé* : mises à jour, **carte graphique** utilisée pour l'affichage (*Automatique* par défaut : le choix du système, qui suit Paramètres → Système → Écran → Graphiques de Windows ; *Économie d'énergie* = carte intégrée ; *Hautes performances* = carte dédiée ; ou une carte précise de la liste, avec ses API Vulkan / DirectX 12 / OpenGL ; carte utilisée affichée ; bouton *Redémarrer maintenant* pour l'appliquer), base de données, vidage du cache de miniatures, **journal des erreurs** internes.
+  - *Apparence* : thème clair / sombre / système, couleur d'accent (dont celle de Windows), langue (français / anglais, détection automatique), échelle, **rendu du texte** : *Système* (par défaut), *ClearType* ou *Lissé* (sous macOS, le système décide) ;
+  - *Avancé* : mises à jour, **carte graphique** utilisée pour l'affichage (Windows ; *Automatique* par défaut, *Économie d'énergie* ou *Hautes performances* : le même réglage que Paramètres → Système → Écran → Graphiques, appliqué au redémarrage), base de données, vidage du cache de miniatures, **journal des erreurs** internes.
 
-Raccourcis complets : menu « … » → *Raccourcis clavier*.
+Raccourcis complets : menu « … » → *Raccourcis clavier* (⌘ à la place de Ctrl sur Mac).
+
+**Propre à Windows** : remplacer l'Explorateur par défaut, « Afficher plus d'options », moteur de copie de Windows, choix de
+la carte graphique. **Sur Mac**, les applications s'affichent et s'ouvrent comme un seul élément, avec leur icône, et la
+Corbeille est celle du Finder.
 
 > Les dossiers réseau ne sont pas encore gérés en détail (les chemins UNC tapés dans la barre d'adresse fonctionnent, mais il n'y a pas de section Réseau).
 
 ## Compilation
 
-Prérequis : Rust stable (1.85+).
+Prérequis : Rust stable (1.100+).
 
 ```bash
 # Windows (sur Windows, toolchain MSVC)
@@ -119,21 +135,29 @@ sudo apt install gcc-mingw-w64-x86-64
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-Le binaire fonctionne aussi sous Linux (`cargo run --release`), avec des replis raisonnables
-pour ce qui est propre à Windows.
+```bash
+# Linux (Debian, Ubuntu)
+sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libwayland-dev libfontconfig1-dev
+cargo build --release
 
-La CI GitHub Actions (`.github/workflows/build.yml`) produit l'exe Windows en artefact à chaque push,
-vérifie qu'il ne dépend d'aucune DLL du runtime C (lien statique, cf. `.cargo/config.toml`) et,
-quand une release est publiée sur GitHub, y attache automatiquement `FileExplorerNext.exe`.
-Pousser un tag `vX.Y.Z` crée directement la release (notes : `docs/RELEASE_NOTES.md`).
+# macOS (Xcode installé) : une application universelle, avec le .zip et le .dmg
+export MACOSX_DEPLOYMENT_TARGET=12.0
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
+cargo build --release --target x86_64-apple-darwin --target aarch64-apple-darwin
+packaging/macos/package.sh target/{x86_64,aarch64}-apple-darwin/release/FileExplorerNext dist
+```
 
-Rendu : `wgpu` (DirectX 12 / Vulkan) par défaut ; `--no-default-features --features glow` pour OpenGL.
+La CI GitHub Actions (`.github/workflows/build.yml`) compile, teste et démarre l'application sur les trois systèmes à
+chaque push (captures d'écran dans les artefacts) et vérifie que l'exe Windows ne dépend d'aucune DLL du runtime C
+(lien statique, cf. `.cargo/config.toml`).
+
+Rendu : GPUI (DirectX 11 sous Windows, Metal sous macOS, Vulkan ou OpenGL sous Linux).
 
 ## Architecture
 
 ```
 src/
-├── main.rs            point d'entrée, fenêtre sans bordure, icône
+├── main.rs            point d'entrée, fenêtre, icône
 ├── app.rs             état global, navigation, commandes, raccourcis
 ├── tab.rs             onglet : historique, entrées, vue triée, sélection
 ├── model.rs           FileEntry, Location, modes d'affichage, tri
@@ -160,9 +184,11 @@ src/
 ├── preview.rs         chargement du volet de visualisation
 ├── textedit.rs        modification des fichiers texte dans le volet (encodages, CRLF)
 ├── pdf.rs             rendu des pages PDF (aperçu, miniatures)
-├── platform/          Windows (Shell API, presse-papiers, miniatures, lecteurs) / Unix
+├── trashbin.rs        corbeille des trois systèmes
+├── platform/          Windows (Shell API, presse-papiers, miniatures, lecteurs), macOS, Linux
 └── ui/                thème Material 3 (palette tonale générée depuis l'accent), widgets,
                        barre de titre, barres d'outils, volet de navigation, vues, pages, dialogues
+packaging/             paquets macOS et Linux, icône, essai de démarrage
 ```
 
 Base de données (`FileExplorerNext.db`) : tables `settings`, `thumbs` (miniatures QOI indexées par
