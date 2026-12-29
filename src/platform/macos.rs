@@ -278,11 +278,12 @@ fn c_path(p: &Path) -> Option<std::ffi::CString> {
 }
 
 /// Copies what the content does not hold: extended attributes (Finder tags,
-/// custom icons, resource forks) and access rights.
+/// custom icons, resource forks). Not the access rules (ACL): the one of
+/// Documents, Desktop... forbids deleting, and the copy would inherit it.
 pub fn copy_extended(src: &Path, dst: &Path) {
     if let (Some(s), Some(d)) = (c_path(src), c_path(dst)) {
         // SAFETY: valid C strings, no state.
-        unsafe { libc::copyfile(s.as_ptr(), d.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_XATTR | libc::COPYFILE_ACL) };
+        unsafe { libc::copyfile(s.as_ptr(), d.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_XATTR) };
     }
 }
 

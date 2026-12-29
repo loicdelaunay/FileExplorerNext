@@ -423,7 +423,6 @@ const FR: &[(&str, &str)] = &[
     ("result", "résultat"),
     ("threads", "threads"),
     // Auto-update
-    ("Automatic installation is only available on Windows.", "L'installation automatique n'est disponible que sous Windows."),
     ("Check for updates", "Rechercher les mises à jour"),
     ("Check for updates automatically", "Rechercher automatiquement les mises à jour"),
     ("Checking for updates...", "Recherche de mises à jour..."),
@@ -442,7 +441,7 @@ const FR: &[(&str, &str)] = &[
     ("The update failed", "La mise à jour a échoué"),
     ("This release has no SHA-256 checksum", "Cette version n'a pas de somme de contrôle SHA-256"),
     ("This release has no Windows exe", "Cette version n'a pas d'exe Windows"),
-    ("This release has no exe with a checksum: download it from GitHub.", "Cette version n'a pas d'exe avec somme de contrôle : téléchargez-la depuis GitHub."),
+    ("This release has no verified package for this system: see it on GitHub.", "Cette version ne contient pas de paquet vérifié pour ce système : voir sur GitHub."),
     ("Update", "Mise à jour"),
     ("Updates", "Mises à jour"),
     ("Version", "Version"),

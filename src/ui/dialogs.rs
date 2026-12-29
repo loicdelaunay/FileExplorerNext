@@ -620,10 +620,10 @@ fn update(scroll: &ScrollHandle) -> Div {
             if release.prerelease {
                 head.push_str(&format!(" · {}", t("pre-release")));
             }
-            let remark = if !updater::can_install() {
-                Some(t("Automatic installation is only available on Windows."))
+            let remark = if let Some(why) = updater::install_blocker() {
+                Some(why)
             } else if !installable(&release) {
-                Some(t("This release has no exe with a checksum: download it from GitHub."))
+                Some(t("This release has no verified package for this system: see it on GitHub."))
             } else if !ops::active().is_empty() {
                 Some(t("Wait for the file transfers to finish before updating."))
             } else {
