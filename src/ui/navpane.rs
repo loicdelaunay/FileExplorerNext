@@ -117,7 +117,8 @@ impl<'a> Layout<'a> {
             self.push(What::Waiting { depth }, WAITING, 1);
             return;
         };
-        let index = |p: &Path| dirs.iter().position(|d| d.as_os_str() == p.as_os_str());
+        // Same parent: the names are enough (C:/a and C:\a are the same).
+        let index = |p: &Path| dirs.iter().position(|d| d.file_name() == p.file_name());
         let find = self.find.filter(|f| self.found.is_none() && f.parent() == Some(path)).and_then(index);
         let mut open: Vec<usize> = self.open.get(path).into_iter().flatten().filter_map(|p| index(p)).collect();
         open.sort_unstable();
@@ -734,7 +735,7 @@ mod tests {
         let mut out = Vec::new();
         for b in &l.blocks {
             match &b.what {
-                What::Dirs { dirs, from, depth } => out.extend(dirs[*from..from + b.n].iter().map(|d| format!("{depth} {}", d.display()))),
+                What::Dirs { dirs, from, depth } => out.extend(dirs[*from..from + b.n].iter().map(|d| format!("{depth} {}", d.display()).replace('\\', "/"))),
                 What::Waiting { depth } => out.push(format!("{depth} …")),
                 _ => {}
             }

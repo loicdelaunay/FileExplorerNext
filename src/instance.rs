@@ -179,8 +179,10 @@ mod tests {
         let here = std::env::current_dir().unwrap();
         assert_eq!(PathBuf::from(absolute("src")), here.join("src"));
         assert_eq!(PathBuf::from(absolute(".")), here);
-        for same in ["/select,x", "~", "no such file", "/"] {
+        for same in ["/select,x", "~", "no such file"] {
             assert_eq!(absolute(same), same);
         }
+        // Windows adds the drive.
+        assert_eq!(PathBuf::from(absolute("/")), here.ancestors().last().unwrap());
     }
 }
