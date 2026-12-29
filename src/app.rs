@@ -2380,8 +2380,9 @@ impl Shell {
             cmds.push(Cmd::TogglePreview);
         } else if hit(false, true, true, "p") {
             cmds.push(Cmd::ToggleDetails);
-        } else if digit > 0 && ctrl && !alt && !other && shift != mac {
+        } else if digit > 0 && ctrl && !alt && !other && (shift || window.modifiers().shift) != mac {
             // Ctrl+Shift+1…8; Cmd+1…8 on a Mac (Cmd+Shift+3 is a screenshot).
+            // (Linux reports "!" without Shift.)
             cmds.push(Cmd::SetView(ViewMode::ALL[digit - 1]));
         } else if hit(false, true, false, "enter") || (mac && hit(true, false, false, "i")) {
             cmds.push(Cmd::Properties(self.tab().selected_paths()));

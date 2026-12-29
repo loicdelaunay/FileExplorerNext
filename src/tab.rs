@@ -47,9 +47,11 @@ struct SelCache {
 /// What a sorted order depends on: entries revision, sort, folders first.
 type OrderKey = (u64, SortColumn, bool, bool);
 
+/// Selection rectangle being drawn, in points of the view's content.
 pub struct Marquee {
-    pub start: gpui_kit::Point<gpui_kit::Pixels>,
-    pub cur: gpui_kit::Point<gpui_kit::Pixels>,
+    pub start: (f64, f64),
+    pub cur: (f64, f64),
+    /// Selection to add to (Ctrl, Shift).
     pub base: Option<Vec<bool>>,
 }
 
@@ -506,6 +508,22 @@ impl Tab {
         }
     }
 
+    /// The selection becomes the items at these positions of the view, plus
+    /// `base`.
+    pub fn select_positions(&mut self, positions: &[usize], base: Option<&[bool]>) {
+        match base {
+            Some(b) if b.len() == self.sel.len() => self.sel.copy_from_slice(b),
+            _ => self.sel.fill(false),
+        }
+        for &p in positions {
+            if let Some(&i) = self.view.get(p) {
+                self.sel[i as usize] = true;
+            }
+        }
+        self.sel_count = self.sel.iter().filter(|s| **s).count();
+        self.selection_changed();
+    }
+
     /// Keyboard focus movement to view position `to`.
     pub fn move_focus_to(&mut self, to: usize, shift: bool, ctrl: bool) {
         if self.view.is_empty() {
@@ -632,5 +650,14 @@ mod tests {
         assert_eq!(t.sel_summary().size, 1);
         assert_eq!(t.single_selected().map(|e| &*e.name), Some("a.txt"));
         assert_eq!(t.selected_shared().len(), 1);
+
+        // Selection rectangle, alone then added to what was selected.
+        t.select_positions(&[0, 4], None);
+        assert_eq!(t.sel_count, 2);
+        let base = t.sel.clone();
+        t.select_positions(&[1, 9], Some(&base));
+        assert_eq!(t.selected_indices().len(), 3);
+        t.select_positions(&[], None);
+        assert_eq!(t.sel_summary(), SelSummary::default());
     }
 }
