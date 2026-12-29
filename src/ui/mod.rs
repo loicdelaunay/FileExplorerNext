@@ -93,6 +93,7 @@ impl Render for Shell {
         app.apply_theme(cx);
         app.next_dialog();
         crate::thumbs::begin_frame();
+        widgets::allow_tips(app.menu.is_none());
         // Keyboard shortcuts need something focused.
         if window.focused(cx).is_none() {
             app.focus.focus(window, cx);

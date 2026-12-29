@@ -43,11 +43,20 @@ fn mac_shortcut(s: &str) -> String {
         .replace("Del", "⌘⌫")
 }
 
+thread_local! {
+    static TIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Whether [`TipExt::tip`] works: not behind an open menu.
+pub fn allow_tips(on: bool) {
+    TIPS.with(|c| c.set(on));
+}
+
 /// Shows `text` under the pointer after a moment.
 pub trait TipExt: StatefulInteractiveElement + Sized {
     fn tip(self, text: impl Into<SharedString>) -> Self {
         let text: SharedString = text.into();
-        if text.is_empty() {
+        if text.is_empty() || !TIPS.with(|c| c.get()) {
             return self;
         }
         self.tooltip(move |window, cx| {

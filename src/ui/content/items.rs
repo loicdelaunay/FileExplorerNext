@@ -147,8 +147,11 @@ impl<'a> Painter<'a> {
             return d.into_any_element();
         }
         let (shell, tab) = (self.shell.clone(), app.tab().id);
-        d.id(("item", idx as usize))
-            .tooltip(move |window, cx| {
+        let d = d.id(("item", idx as usize));
+        if app.menu.is_some() {
+            return d.into_any_element();
+        }
+        d.tooltip(move |window, cx| {
                 let text = shell
                     .read_with(cx, |app, _| {
                         let e = app.tabs.iter().find(|t| t.id == tab).and_then(|t| t.entries.get(idx as usize));
