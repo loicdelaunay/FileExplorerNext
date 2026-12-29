@@ -17,7 +17,8 @@ Dernière version : **[Releases](https://github.com/loicdelaunay/FileExplorerNex
 | Système | Fichier | Installation |
 |---|---|---|
 | **Windows** 10/11 x64 | `FileExplorerNext.exe` | Aucune : copier l'exe où vous voulez et le lancer. `FileExplorerNext.db` est créé à côté. |
-| **macOS** 12 ou plus récent (Apple Silicon et Intel) | `FileExplorerNext-macos-universal.dmg` | Ouvrir l'image et glisser l'application dans *Applications*, puis voir ci-dessous. |
+| **macOS** 12 ou plus récent, **puce M** (Apple Silicon) | `FileExplorerNext-macos-apple-silicon.dmg` | Ouvrir l'image et glisser l'application dans *Applications*, puis voir ci-dessous. |
+| **macOS** 12 ou plus récent, Intel (ou les deux) | `FileExplorerNext-macos-universal.dmg` | Pareil. Native aussi sur puce M, mais deux fois plus lourde. |
 | **Linux** x86_64 (Ubuntu 24.04, Debian 13 ou équivalent ; X11 ou Wayland) | `FileExplorerNext-linux-x86_64.deb` ou `.tar.gz` | `sudo apt install ./FileExplorerNext-linux-x86_64.deb`, ou décompresser et lancer `./install.sh` (dans `~/.local`, sans root). |
 
 Un fichier `.sha256` accompagne chaque fichier.
@@ -144,7 +145,7 @@ cargo build --release
 export MACOSX_DEPLOYMENT_TARGET=12.0
 rustup target add x86_64-apple-darwin aarch64-apple-darwin
 cargo build --release --target x86_64-apple-darwin --target aarch64-apple-darwin
-packaging/macos/package.sh target/{x86_64,aarch64}-apple-darwin/release/FileExplorerNext dist
+packaging/macos/package.sh dist FileExplorerNext-macos-universal target/{x86_64,aarch64}-apple-darwin/release/FileExplorerNext
 ```
 
 La CI GitHub Actions (`.github/workflows/build.yml`) compile, teste et démarre l'application sur les trois systèmes à

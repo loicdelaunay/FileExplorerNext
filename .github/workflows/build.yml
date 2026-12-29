@@ -107,7 +107,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: macOS (universal .dmg, .zip)
+    name: macOS (.dmg, .zip)
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0" # oldest one GPUI is made for
@@ -123,15 +123,25 @@ jobs:
         run: cargo build --release --target x86_64-apple-darwin --target aarch64-apple-darwin
       - name: Package
         run: |
-          packaging/macos/package.sh target/x86_64-apple-darwin/release/FileExplorerNext \
-            target/aarch64-apple-darwin/release/FileExplorerNext dist
-      - name: Smoke test (the application of the zip)
+          intel=target/x86_64-apple-darwin/release/FileExplorerNext
+          apple=target/aarch64-apple-darwin/release/FileExplorerNext
+          packaging/macos/package.sh dist FileExplorerNext-macos-universal "$intel" "$apple"
+          packaging/macos/package.sh dist FileExplorerNext-macos-apple-silicon "$apple"
+      - name: Smoke test (the applications of the zips)
         run: |
-          ditto -x -k dist/FileExplorerNext-macos-universal.zip unpacked
-          app="unpacked/File Explorer Next.app"
-          codesign --verify --deep --strict "$app"
-          "$app/Contents/MacOS/FileExplorerNext" --check
-          packaging/smoke-test.sh "$app/Contents/MacOS/FileExplorerNext" smoke/macos.png
+          for kind in universal apple-silicon; do
+            ditto -x -k "dist/FileExplorerNext-macos-$kind.zip" "unpacked/$kind"
+            app="unpacked/$kind/File Explorer Next.app"
+            codesign --verify --deep --strict "$app"
+            "$app/Contents/MacOS/FileExplorerNext" --check
+            packaging/smoke-test.sh "$app/Contents/MacOS/FileExplorerNext" "smoke/macos-$kind.png"
+          done
+          test "$(lipo -archs "$app/Contents/MacOS/FileExplorerNext")" = arm64
+          # The Intel half, where these machines can run it.
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 "unpacked/universal/File Explorer Next.app/Contents/MacOS/FileExplorerNext" --check
+            echo "Intel half: OK"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -140,8 +150,8 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: FileExplorerNext-macos-universal
-          path: dist/FileExplorerNext-macos-universal.*
+          name: FileExplorerNext-macos
+          path: dist/
           if-no-files-found: error
 
   # Automatic release, only when the three systems succeeded: when a push on
@@ -171,7 +181,7 @@ jobs:
         working-directory: dist
         run: |
           ls -l
-          for f in FileExplorerNext.exe FileExplorerNext-macos-universal.{zip,dmg} FileExplorerNext-linux-x86_64.{tar.gz,deb}; do
+          for f in FileExplorerNext.exe FileExplorerNext-macos-{universal,apple-silicon}.{zip,dmg} FileExplorerNext-linux-x86_64.{tar.gz,deb}; do
             sha256sum --check "$f.sha256"
           done
       - name: Publish

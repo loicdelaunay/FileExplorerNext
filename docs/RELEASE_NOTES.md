@@ -1,14 +1,19 @@
-**File Explorer Next 0.13.0** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3, pour **Windows, macOS et Linux**.
+**File Explorer Next 0.13.1** — clone de l'Explorateur de fichiers de Windows 11 en Rust, interface Material Design 3, pour **Windows, macOS et Linux**.
 
 | Système | Fichier à télécharger |
 |---|---|
 | Windows 10/11 | `FileExplorerNext.exe` |
-| macOS 12+ (Apple Silicon et Intel) | `FileExplorerNext-macos-universal.dmg` |
+| macOS 12+ sur **puce M** (Apple Silicon) | `FileExplorerNext-macos-apple-silicon.dmg` |
+| macOS 12+ sur Intel | `FileExplorerNext-macos-universal.dmg` |
 | Linux x86_64 | `FileExplorerNext-linux-x86_64.deb` ou `.tar.gz` |
 
 Les versions déjà installées se mettent à jour toutes seules : l'application propose cette version au démarrage (*Installer et redémarrer*).
 
 **Premier lancement sur Mac** : l'application n'a pas de signature de développeur Apple, macOS la bloque la première fois. Après avoir essayé de l'ouvrir, aller dans *Réglages Système → Confidentialité et sécurité → Ouvrir quand même*. Pour la Corbeille et les dossiers protégés, l'autoriser aussi dans *Accès complet au disque*.
+
+## Nouveautés de la 0.13.1
+
+- **Version dédiée aux Mac à puce M** (M1 et suivantes) : sans la partie Intel, donc environ deux fois plus légère. La version universelle était déjà native sur ces Mac : la vitesse est la même. La mise à jour automatique choisit la bonne.
 
 ## Nouveautés de la 0.13.0
 

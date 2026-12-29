@@ -88,13 +88,15 @@ pub fn current_version() -> &'static str {
     V.get_or_init(|| std::env::var("FEN_UPDATE_FROM").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string()))
 }
 
-/// File of a release for a system (`std::env::consts` names). The Windows
-/// name never changes: the versions already installed look for it.
-fn asset_name(os: &str, arch: &str) -> String {
-    match os {
-        "windows" => "FileExplorerNext.exe".into(),
-        "macos" => "FileExplorerNext-macos-universal.zip".into(),
-        _ => format!("FileExplorerNext-{os}-{arch}.tar.gz"),
+/// Files of a release for a system (`std::env::consts` names), the best one
+/// first. The Windows and universal macOS names never change: the versions
+/// already installed look for them.
+fn asset_names(os: &str, arch: &str) -> Vec<String> {
+    match (os, arch) {
+        ("windows", _) => vec!["FileExplorerNext.exe".into()],
+        ("macos", "aarch64") => vec!["FileExplorerNext-macos-apple-silicon.zip".into(), "FileExplorerNext-macos-universal.zip".into()],
+        ("macos", _) => vec!["FileExplorerNext-macos-universal.zip".into()],
+        _ => vec![format!("FileExplorerNext-{os}-{arch}.tar.gz")],
     }
 }
 
@@ -169,8 +171,8 @@ fn agent() -> ureq::Agent {
 }
 
 /// Picks the newest release above `current` from the GitHub API answer, with
-/// the links to its file `asset`.
-pub fn pick_release(json: &str, current: &str, include_pre: bool, asset: &str) -> Result<Option<Release>, String> {
+/// the links to its file: the first one it has among `names`.
+pub fn pick_release(json: &str, current: &str, include_pre: bool, names: &[String]) -> Result<Option<Release>, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let list = v.as_array().ok_or_else(|| "unexpected answer from GitHub".to_string())?;
     let cur = parse_version(current).unwrap_or((0, 0, 0));
@@ -195,8 +197,8 @@ pub fn pick_release(json: &str, current: &str, include_pre: bool, asset: &str) -
                 .find(|a| a["name"].as_str() == Some(name))
                 .map(|a| (a["browser_download_url"].as_str().unwrap_or_default().to_string(), a["size"].as_u64().unwrap_or(0)))
         };
-        let exe = find(asset);
-        let sha = find(&format!("{asset}.sha256"));
+        let (exe, sha) = names.iter().find_map(|n| Some((find(n)?, find(&format!("{n}.sha256"))))).unzip();
+        let sha = sha.flatten();
         best = Some((
             ver,
             Release {
@@ -215,8 +217,8 @@ pub fn pick_release(json: &str, current: &str, include_pre: bool, asset: &str) -
     Ok(best.map(|(_, r)| r))
 }
 
-fn this_asset() -> String {
-    asset_name(std::env::consts::OS, std::env::consts::ARCH)
+fn this_asset() -> Vec<String> {
+    asset_names(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// Checks GitHub in the background. `manual` shows "up to date" / errors;
@@ -619,7 +621,7 @@ mod tests {
             .body_mut()
             .read_to_string()
             .unwrap();
-        let r = pick_release(&body, "0.0.0", true, "FileExplorerNext.exe").unwrap().expect("a release");
+        let r = pick_release(&body, "0.0.0", true, &asset_names("windows", "")).unwrap().expect("a release");
         let d = std::env::temp_dir().join(format!("fen-upd-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let dest = d.join("FileExplorerNext.exe.new");
@@ -660,7 +662,7 @@ mod tests {
 
     #[test]
     fn asset_of_each_system() {
-        let pick = |os: &str, arch: &str| pick_release(JSON, "0.1.0", true, &asset_name(os, arch)).unwrap().unwrap();
+        let pick = |os: &str, arch: &str| pick_release(JSON, "0.1.0", true, &asset_names(os, arch)).unwrap().unwrap();
         for (os, url, sha, size) in [("windows", "exe", "sha", 10), ("macos", "mac", "macsha", 20), ("linux", "linux", "linuxsha", 30)] {
             let r = pick(os, "x86_64");
             assert_eq!(r.exe_url.unwrap(), format!("https://x/{url}"));
@@ -669,6 +671,10 @@ mod tests {
         }
         // One application for both Mac processors; nothing for others.
         assert_eq!(pick("macos", "aarch64").exe_url.as_deref(), Some("https://x/mac"));
+        // Its own one where there is one.
+        let with_own = JSON.replace("FileExplorerNext-macos-universal.dmg", "FileExplorerNext-macos-apple-silicon.zip");
+        let of = |arch: &str| pick_release(&with_own, "0.1.0", true, &asset_names("macos", arch)).unwrap().unwrap().exe_url.unwrap();
+        assert_eq!((of("aarch64").as_str(), of("x86_64").as_str()), ("https://x/dmg", "https://x/mac"));
         assert_eq!(pick("linux", "aarch64").exe_url, None);
     }
 
@@ -766,7 +772,7 @@ mod tests {
 
     #[test]
     fn picks_newest() {
-        let exe = "FileExplorerNext.exe";
+        let exe = &asset_names("windows", "x86_64")[..];
         let r = pick_release(JSON, "0.1.0", true, exe).unwrap().unwrap();
         assert_eq!(r.version, "0.2.1");
         assert!(r.prerelease);

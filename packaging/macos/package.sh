@@ -1,21 +1,23 @@
 #!/bin/bash
-# Makes the macOS application out of the binaries of both processors.
-#   package.sh <x86_64 binary> <arm64 binary> <output folder>
-# Result, in the output folder (which must not hold an earlier one):
-# "File Explorer Next.app", and FileExplorerNext-macos-universal as .zip
-# (used by the updater) and .dmg, with their checksums.
+# Makes the macOS application out of the binary of one processor, or of both.
+#   package.sh <output folder> <file name> <binary> [<binary>]
+# Result, in the output folder: <file name>.zip (used by the updater) and
+# <file name>.dmg, with their checksums.
 set -euo pipefail
 
-x86=$1 arm=$2 out=$3
+out=$1 asset=$2
+shift 2
 here=$(cd "$(dirname "$0")" && pwd)
 version=$(grep -m1 '^version' "$here/../../Cargo.toml" | cut -d'"' -f2)
 name="File Explorer Next"
-asset=FileExplorerNext-macos-universal
-app="$out/$name.app"
+stage=$(mktemp -d)
+trap 'rm -rf "${stage:?}"' EXIT
+app="$stage/$name.app"
 
-[ -e "$app" ] && { echo "$app already exists"; exit 1; }
+mkdir -p "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-lipo -create "$x86" "$arm" -output "$app/Contents/MacOS/FileExplorerNext"
+lipo -create "$@" -output "$app/Contents/MacOS/FileExplorerNext"
+lipo -archs "$app/Contents/MacOS/FileExplorerNext"
 chmod 755 "$app/Contents/MacOS/FileExplorerNext"
 sed -e "s/@VERSION@/$version/" -e "s/@MINIMUM@/${MACOSX_DEPLOYMENT_TARGET:?}/" "$here/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
@@ -30,9 +32,6 @@ codesign --verify --deep --strict --verbose=2 "$app"
 
 ditto -c -k --sequesterRsrc --keepParent "$app" "$out/$asset.zip"
 
-stage=$(mktemp -d)
-trap 'rm -rf "${stage:?}"' EXIT
-ditto "$app" "$stage/$name.app"
 ln -s /Applications "$stage/Applications"
 # The disk image service of the CI machines is sometimes busy.
 for try in 1 2 3 4 5; do
