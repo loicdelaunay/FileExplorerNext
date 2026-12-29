@@ -50,7 +50,11 @@ pub trait TipExt: StatefulInteractiveElement + Sized {
         if text.is_empty() {
             return self;
         }
-        self.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+        self.tooltip(move |window, cx| {
+            // Long explanations go on several lines.
+            let text = text.clone();
+            Tooltip::element(move |_, _| div().max_w(u(400.0)).child(text.clone())).build(window, cx)
+        })
     }
 }
 

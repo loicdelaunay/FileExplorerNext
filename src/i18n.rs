@@ -638,4 +638,6 @@ const FR: &[(&str, &str)] = &[
     ("Open the log", "Ouvrir le journal"),
     ("The application closed on an error last time: see Options > Advanced > Error log.", "L'application s'est fermée sur une erreur la dernière fois : voir Options > Avancé > Journal des erreurs."),
     ("The new text was kept in:", "Le nouveau texte a été conservé dans :"),
+    ("Address bar", "Barre d'adresse"),
+    ("Next tab", "Onglet suivant"),
 ];
