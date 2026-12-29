@@ -494,7 +494,7 @@ fn buttons(app: &Shell) -> Vec<Button> {
                     quit(app, cx);
                 }
             }),
-            Button::new(Filled, t("Save"), save_edit),
+            Button::default(t("Save"), save_edit),
         ],
         Dialog::EditConflict => vec![
             Button::new(Outlined, t("Cancel"), dismiss),

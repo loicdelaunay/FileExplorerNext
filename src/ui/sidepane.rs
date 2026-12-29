@@ -43,8 +43,6 @@ pub struct SideUi {
     text: Option<(u64, Entity<TextareaState>)>,
     editor: Option<EditorField>,
     focus_editor: bool,
-    /// The editor had the focus when a dialog opened.
-    refocus: bool,
 }
 
 struct EditorField {
@@ -649,15 +647,9 @@ fn editor(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyE
     sync_editor(app, window, cx);
     let (Some(doc), Some(f)) = (app.editor.as_ref(), app.ui_side.editor.as_ref()) else { return Empty.into_any_element() };
     let state = f.state.clone();
-    // A dialog takes the keyboard, then gives it back.
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
-    let asking = app.dialog.is_some() || app.conflict.is_some();
-    if asking && focused {
-        app.ui_side.refocus = true;
-        app.focus.focus(window, cx);
-    }
-    let back = !asking && std::mem::take(&mut app.ui_side.refocus) && app.focus.is_focused(window);
-    if (std::mem::take(&mut app.ui_side.focus_editor) || back) && !focused {
+    // (A dialog takes the keyboard, then gives it back: see `follow_focus`.)
+    if std::mem::take(&mut app.ui_side.focus_editor) && app.dialog.is_none() {
         state.update(cx, |s, cx| s.focus(window, cx));
     }
 

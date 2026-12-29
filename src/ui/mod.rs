@@ -94,8 +94,19 @@ impl Render for Shell {
         app.next_dialog();
         crate::thumbs::begin_frame();
         // Keyboard shortcuts need something focused.
-        if window.focused(cx).is_none() {
-            app.focus.focus(window, cx);
+        match window.focused(cx) {
+            None => app.focus.focus(window, cx),
+            // Its element is new, or gone (closed editor...): in that case
+            // nothing would get the keys any more.
+            Some(f) if !f.is_rendered(window) => {
+                let files = app.focus.clone();
+                window.on_next_frame(move |window, cx| {
+                    if f.is_focused(window) && !f.is_rendered(window) {
+                        files.focus(window, cx);
+                    }
+                });
+            }
+            Some(_) => {}
         }
         let p = app.pal;
         let title = titlebar::render(app, window, cx);
