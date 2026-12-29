@@ -297,7 +297,8 @@ fn view(app: &mut Shell, size: Size<Pixels>, window: &mut Window, cx: &mut Conte
             // menu, the selection rectangle and deselecting.
             let content = (total.max(vw), (header::HEIGHT + (n as f64 + 2.0) * row_h).max(vh));
             let geo = Geo::Rows { top: header::HEIGHT, row_h, left: header::GUTTER, right: (total - 16.0).min(content.0) };
-            let rows = ((vh - header::HEIGHT) / row_h).floor().max(1.0) as usize;
+            let bar = if content.0 > vw { 14.0 } else { 0.0 };
+            let rows = ((vh - header::HEIGHT - bar) / row_h).floor().max(1.0) as usize;
             (geo, content, LayoutInfo { cols: 1, rows_per_page: rows, column_major: false })
         }
         Kind::List => {
@@ -339,6 +340,9 @@ fn view(app: &mut Shell, size: Size<Pixels>, window: &mut Window, cx: &mut Conte
                 let mut r = geo.cell(pos);
                 if kind == Kind::Details {
                     r.y0 -= header::HEIGHT;
+                    if content.0 > vw {
+                        r.y1 += 14.0; // above the horizontal scroll bar
+                    }
                     // Not sideways: rows are often wider than the view.
                     (r.x0, r.x1) = (scroll.at().0, scroll.at().0 + vw);
                 }
