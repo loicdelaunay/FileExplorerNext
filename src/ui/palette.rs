@@ -2,15 +2,15 @@
 //! everything at once (search index, places, favorites, current folder,
 //! recent files) and runs commands with a `>` prefix.
 
-use crate::app::{App, Cmd, Dialog};
+use crate::app::{Shell, Cmd, Dialog};
 use crate::events::{emit, AppEvent};
 use crate::i18n::t;
 use crate::model::{FileEntry, Location, ViewMode};
 use crate::settings::ThemePref;
 use crate::ui::icons::{self, Icon};
-use crate::ui::{theme, widgets};
+use crate::ui::theme;
 use crate::util;
-use egui::{pos2, vec2, Align2, Color32, Id, Key, Modifiers, Rect, Sense, TextEdit};
+use gpui_kit::{AnyElement, Context, Hsla, KeyDownEvent, Window};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -61,7 +61,7 @@ pub enum PCmd {
 #[derive(Clone)]
 pub struct Item {
     pub icon: Icon,
-    pub color: Option<Color32>,
+    pub color: Option<Hsla>,
     pub title: String,
     pub subtitle: String,
     pub kind: &'static str,
@@ -139,7 +139,7 @@ impl PaletteState {
 
 /// Starts the whole-PC walk once the user paused typing (the index answered
 /// instantly; this finds what the index doesn't cover).
-fn maybe_start_pc(app: &mut App, ctx: &egui::Context) {
+fn maybe_start_pc(app: &mut Shell, cx: &mut Context<Shell>) {
     let show_hidden = app.s.show_hidden;
     let Some(ps) = app.palette.as_mut() else { return };
     let q = ps.query.trim().to_string();
@@ -148,7 +148,7 @@ fn maybe_start_pc(app: &mut App, ctx: &egui::Context) {
     }
     let wait = PC_DEBOUNCE.saturating_sub(ps.edited.elapsed());
     if !wait.is_zero() {
-        ctx.request_repaint_after(wait);
+        app.wake_after(wait, cx);
         return;
     }
     ps.stop_pc();
@@ -231,7 +231,7 @@ fn rank(name: &str, first: &str) -> u8 {
 }
 
 /// Results of the background whole-PC search.
-pub fn on_pc_results(app: &mut App, req: u64, entries: Vec<FileEntry>) {
+pub fn on_pc_results(app: &mut Shell, req: u64, entries: Vec<FileEntry>) {
     let Some(ps) = app.palette.as_ref() else { return };
     if ps.pc_req != req {
         return;
@@ -264,7 +264,7 @@ pub fn on_pc_results(app: &mut App, req: u64, entries: Vec<FileEntry>) {
     ps.pc.truncate(PC_SHOWN);
 }
 
-pub fn on_pc_progress(app: &mut App, req: u64, progress: crate::deepsearch::Progress) {
+pub fn on_pc_progress(app: &mut Shell, req: u64, progress: crate::deepsearch::Progress) {
     if let Some(ps) = app.palette.as_mut() {
         if ps.pc_req == req {
             ps.pc_progress = Some(progress);
@@ -272,7 +272,7 @@ pub fn on_pc_progress(app: &mut App, req: u64, progress: crate::deepsearch::Prog
     }
 }
 
-pub fn open(app: &mut App, prefix: &str) {
+pub fn open(app: &mut Shell, prefix: &str) {
     let mut ps = PaletteState::default();
     ps.query = prefix.to_string();
     ps.focus = true;
@@ -348,7 +348,7 @@ fn commands() -> Vec<(PCmd, Icon, &'static str, &'static str)> {
 
 /// Places that can be jumped to: special locations, known folders, pins,
 /// favorites and drives.
-fn places(app: &App) -> Vec<Item> {
+fn places(app: &Shell) -> Vec<Item> {
     let p = app.pal;
     let mut v = vec![
         Item { icon: icons::filled(icons::ICON_HOME), color: Some(p.primary), title: t("Home").into(), subtitle: String::new(), kind: t("Location"), action: Action::Navigate(Location::Home) },
@@ -359,7 +359,7 @@ fn places(app: &App) -> Vec<Item> {
     for f in &app.s.favorites {
         v.push(Item {
             icon: crate::ui::favbar::icon_by_name(&f.icon),
-            color: Some(Color32::from_rgb(f.color[0], f.color[1], f.color[2])),
+            color: Some(theme::rgb(f.color[0], f.color[1], f.color[2])),
             title: f.label.clone(),
             subtitle: f.path.to_string_lossy().into_owned(),
             kind: t("Favorite"),
@@ -406,7 +406,7 @@ fn places(app: &App) -> Vec<Item> {
     v
 }
 
-fn entry_item(app: &App, e: &FileEntry, kind: &'static str) -> Item {
+fn entry_item(app: &Shell, e: &FileEntry, kind: &'static str) -> Item {
     let (icon, color) = icons::for_entry(e, &app.pal);
     let sub = e
         .extra
@@ -426,7 +426,7 @@ fn entry_item(app: &App, e: &FileEntry, kind: &'static str) -> Item {
 }
 
 /// Recomputes the local results and starts the asynchronous index search.
-fn rebuild(app: &mut App) {
+fn rebuild(app: &mut Shell) {
     let Some(ps) = app.palette.as_ref() else { return };
     let query = ps.query.clone();
     let q = query.trim().to_lowercase();
@@ -539,7 +539,7 @@ fn rebuild(app: &mut App) {
 }
 
 /// The typed path exists: "Go to" comes first.
-pub fn on_path(app: &mut App, req: u64, path: PathBuf) {
+pub fn on_path(app: &mut Shell, req: u64, path: PathBuf) {
     let color = app.pal.primary;
     let Some(ps) = app.palette.as_mut().filter(|ps| ps.req == req) else { return };
     ps.local.insert(
@@ -559,7 +559,7 @@ pub fn on_path(app: &mut App, req: u64, path: PathBuf) {
 }
 
 /// Receives index results for the current query.
-pub fn on_results(app: &mut App, req: u64, entries: Vec<FileEntry>) {
+pub fn on_results(app: &mut Shell, req: u64, entries: Vec<FileEntry>) {
     let Some(ps) = app.palette.as_ref() else { return };
     if ps.req != req {
         return;
@@ -584,7 +584,7 @@ pub fn on_results(app: &mut App, req: u64, entries: Vec<FileEntry>) {
     }
 }
 
-fn run(app: &mut App, item: &Item, alt: bool) {
+fn run(app: &mut Shell, item: &Item, alt: bool) {
     match item.action.clone() {
         Action::Navigate(loc) => app.cmds.push(Cmd::Navigate(loc)),
         Action::Open(p) => {
@@ -634,210 +634,19 @@ fn run(app: &mut App, item: &Item, alt: bool) {
     }
 }
 
-pub fn show(app: &mut App, ctx: &egui::Context) {
-    if app.palette.is_none() {
-        return;
+/// Keyboard while the palette is open (its text field has the focus).
+/// Returns whether the key was used.
+pub fn on_key(app: &mut Shell, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Shell>) -> bool {
+    let _ = cx;
+    if ev.keystroke.key == "escape" {
+        app.palette = None;
+        app.focus.focus(window, cx);
+        return true;
     }
-    let p = app.pal;
-    let needs_rebuild = {
-        let ps = app.palette.as_ref().unwrap();
-        ps.built_for.as_deref() != Some(ps.query.as_str())
-    };
-    if needs_rebuild {
-        rebuild(app);
-    }
-    maybe_start_pc(app, ctx);
+    false
+}
 
-    // Keyboard navigation (consumed before the text field sees it).
-    let (up, down, enter, ctrl_enter, esc) = ctx.input_mut(|i| {
-        (
-            i.consume_key(Modifiers::NONE, Key::ArrowUp),
-            i.consume_key(Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(Modifiers::NONE, Key::Enter),
-            i.consume_key(Modifiers::COMMAND, Key::Enter),
-            i.consume_key(Modifiers::NONE, Key::Escape),
-        )
-    });
-    if esc {
-        app.palette = None;
-        return;
-    }
-    {
-        let ps = app.palette.as_mut().unwrap();
-        let n = ps.len();
-        if n > 0 {
-            if down {
-                ps.sel = (ps.sel + 1) % n;
-                ps.scroll_to_sel = true;
-            }
-            if up {
-                ps.sel = (ps.sel + n - 1) % n;
-                ps.scroll_to_sel = true;
-            }
-        }
-    }
-    if enter || ctrl_enter {
-        let item = {
-            let ps = app.palette.as_ref().unwrap();
-            ps.items().nth(ps.sel).cloned()
-        };
-        if let Some(item) = item {
-            app.palette = None;
-            run(app, &item, ctrl_enter);
-        }
-        return;
-    }
-
-    let screen = ctx.content_rect();
-    let width = (screen.width() - 80.0).clamp(320.0, 680.0);
-    let pos = pos2(screen.center().x - width / 2.0, screen.min.y + 52.0);
-    let mut chosen: Option<(Item, bool)> = None;
-    let area = egui::Area::new(Id::unique("quick-palette"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(p.surface_high)
-                .corner_radius(16)
-                .stroke(egui::Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6)))
-                .shadow(egui::Shadow { offset: [0, 10], blur: 36, spread: 0, color: p.shadow })
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.set_width(width - 16.0);
-                    // Input row.
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-                    ui.painter().rect_filled(row, 12, p.surface_lowest);
-                    icons::paint(ui.painter(), pos2(row.min.x + 22.0, row.center().y), icons::ICON_SEARCH, 20.0, p.primary);
-                    let id = Id::unique("quick-palette-input");
-                    let ps = app.palette.as_mut().unwrap();
-                    let inner = Rect::from_min_max(pos2(row.min.x + 44.0, row.min.y + 4.0), pos2(row.max.x - 10.0, row.max.y - 4.0));
-                    let resp = ui.put(
-                        inner,
-                        TextEdit::singleline(&mut ps.query)
-                            .id(id)
-                            .frame(egui::Frame::NONE)
-                            .font(theme::body(15.0))
-                            .text_color(p.on_surface)
-                            .hint_text(egui::RichText::new(t("Search files, folders and places… (> for commands)")).color(p.on_surface_variant))
-                            .align(Align2::LEFT_CENTER)
-                            .desired_width(inner.width()),
-                    );
-                    if ps.focus {
-                        ps.focus = false;
-                        resp.request_focus();
-                        if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
-                            let n = ps.query.chars().count();
-                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(n))));
-                            st.store(ui.ctx(), id);
-                        }
-                    } else if !resp.has_focus() {
-                        resp.request_focus();
-                    }
-                    if resp.changed() {
-                        ps.sel = 0;
-                    }
-                    ui.add_space(6.0);
-                    // Results.
-                    let sel = ps.sel;
-                    let scroll_to = std::mem::take(&mut ps.scroll_to_sel);
-                    let items: Vec<Item> = ps.items().cloned().collect();
-                    let local_len = ps.local.len();
-                    let index_end = local_len + ps.index.len();
-                    let pc_status = pc_status_text(ps);
-                    if items.is_empty() {
-                        let msg = if ps.query.trim().is_empty() { "" } else { t("No results") };
-                        if !msg.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(msg).color(p.on_surface_variant));
-                            ui.add_space(6.0);
-                        }
-                    }
-                    let headers = (items.len() > local_len && local_len > 0) as usize + (items.len() > index_end) as usize;
-                    let list_h = (items.len() as f32 * 44.0 + headers as f32 * 22.0).min(430.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(430.0)
-                        .min_scrolled_height(list_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (k, it) in items.iter().enumerate() {
-                            if k == local_len && k > 0 && k < index_end {
-                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                                ui.painter().text(pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, t("Search index"), theme::semibold(11.0), p.on_surface_variant);
-                            }
-                            if k == index_end {
-                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                                ui.painter().text(pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, t("Everywhere on this PC"), theme::semibold(11.0), p.on_surface_variant);
-                            }
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-                            let selected = k == sel;
-                            if selected {
-                                ui.painter().rect_filled(r, 10, p.secondary_container);
-                            } else if resp.hovered() {
-                                ui.painter().rect_filled(r, 10, p.hover());
-                            }
-                            if scroll_to && selected {
-                                resp.scroll_to_me(None);
-                            }
-                            icons::paint(ui.painter(), pos2(r.min.x + 22.0, r.center().y), it.icon, 20.0, it.color.unwrap_or(p.on_surface_variant));
-                            let right_w = 110.0;
-                            let tw = r.width() - 44.0 - right_w;
-                            let fg = if selected { p.on_secondary_container } else { p.on_surface };
-                            if it.subtitle.is_empty() {
-                                let g = widgets::elided(ui, &it.title, theme::body(13.5), fg, tw, 1);
-                                ui.painter().galley(pos2(r.min.x + 44.0, r.center().y - g.size().y / 2.0), g, fg);
-                            } else {
-                                let g = widgets::elided(ui, &it.title, theme::body(13.5), fg, tw, 1);
-                                ui.painter().galley(pos2(r.min.x + 44.0, r.min.y + 5.0), g, fg);
-                                let g = widgets::elided(ui, &it.subtitle, theme::body(11.5), p.on_surface_variant, tw, 1);
-                                ui.painter().galley(pos2(r.min.x + 44.0, r.min.y + 24.0), g, p.on_surface_variant);
-                            }
-                            let label = if selected { format!("{}  ↵", it.kind) } else { it.kind.to_string() };
-                            ui.painter().text(pos2(r.max.x - 12.0, r.center().y), Align2::RIGHT_CENTER, label, theme::body(11.5), p.on_surface_variant);
-                            if resp.clicked() {
-                                chosen = Some((it.clone(), ui.input(|i| i.modifiers.command)));
-                            }
-                        }
-                    });
-                    // Background whole-PC search status.
-                    if let Some((text, running)) = pc_status {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(8.0);
-                            if running {
-                                ui.add(egui::Spinner::new().size(12.0).color(p.primary));
-                                ui.ctx().request_repaint_after(Duration::from_millis(120));
-                            } else {
-                                icons::paint(ui.painter(), ui.cursor().min + vec2(6.0, 8.0), icons::ICON_CHECK, 14.0, p.primary);
-                                ui.add_space(14.0);
-                            }
-                            let g = widgets::elided(ui, &text, theme::body(11.5), p.on_surface_variant, ui.available_width() - 8.0, 1);
-                            let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                            ui.painter().galley(r.min, g, p.on_surface_variant);
-                        });
-                    }
-                    // Footer.
-                    ui.add_space(4.0);
-                    let hint = format!(
-                        "↑↓ {}   ↵ {}   Ctrl+↵ {}   Échap/Esc {}",
-                        t("Navigate"),
-                        t("Open"),
-                        t("Open file location"),
-                        t("Close")
-                    );
-                    ui.label(egui::RichText::new(hint).font(theme::body(11.0)).color(p.on_surface_variant));
-                });
-        });
-    if let Some((item, alt)) = chosen {
-        app.palette = None;
-        run(app, &item, alt);
-        return;
-    }
-    // Click outside closes.
-    let outside = ctx.input(|i| {
-        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pp| !area.response.rect.contains(pp))
-    });
-    if outside {
-        app.palette = None;
-    }
+pub fn render(app: &mut Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyElement> {
+    app.palette.as_ref()?;
+    None
 }

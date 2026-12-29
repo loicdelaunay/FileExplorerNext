@@ -1,11 +1,12 @@
 //! Event bus from background workers to the UI thread.
 //!
-//! Workers call [`emit`]; the UI drains [`drain`] once per frame. Emitting
-//! also wakes the UI (egui repaint request) so results appear immediately.
+//! Workers call [`emit`]; the UI drains [`drain`] each time it is woken.
+//! Emitting also wakes the UI, so results appear immediately.
 
 use crate::model::{DriveInfo, FileEntry};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 pub enum AppEvent {
@@ -103,7 +104,6 @@ pub enum AppEvent {
         req: u64,
         entries: Vec<FileEntry>,
     },
-    Fonts(Vec<(String, Vec<u8>, u32)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +127,6 @@ pub struct ConflictRequest {
 struct Bus {
     tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
-    ctx: OnceLock<egui::Context>,
 }
 
 fn bus() -> &'static Bus {
@@ -137,31 +136,39 @@ fn bus() -> &'static Bus {
         Bus {
             tx,
             rx,
-            ctx: OnceLock::new(),
         }
     })
 }
 
-pub fn set_context(ctx: egui::Context) {
-    let _ = bus().ctx.set(ctx);
+type WakeTx = futures_channel::mpsc::UnboundedSender<()>;
+static WAKE: OnceLock<WakeTx> = OnceLock::new();
+/// A wake-up is already on its way.
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+/// The UI listens to the returned channel (once) and calls [`woken`] before
+/// it handles the events.
+pub fn listen() -> futures_channel::mpsc::UnboundedReceiver<()> {
+    let (tx, rx) = futures_channel::mpsc::unbounded();
+    let _ = WAKE.set(tx);
+    rx
+}
+
+pub fn woken() {
+    PENDING.store(false, Ordering::SeqCst);
 }
 
 pub fn emit(ev: AppEvent) {
-    let b = bus();
-    let _ = b.tx.send(ev);
-    if let Some(ctx) = b.ctx.get() {
-        ctx.request_repaint();
-    }
+    let _ = bus().tx.send(ev);
+    request_repaint();
 }
 
+/// Wakes the UI: it handles the events, then draws again. Any thread.
 pub fn request_repaint() {
-    if let Some(ctx) = bus().ctx.get() {
-        ctx.request_repaint();
+    if let Some(tx) = WAKE.get() {
+        if !PENDING.swap(true, Ordering::SeqCst) {
+            let _ = tx.unbounded_send(());
+        }
     }
-}
-
-pub fn egui_ctx() -> Option<&'static egui::Context> {
-    bus().ctx.get()
 }
 
 /// Non-blocking drain of pending events (bounded to keep frames short).

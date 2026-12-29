@@ -118,3 +118,8 @@ pub fn locking_processes(_path: &Path) -> Vec<String> {
 pub fn font_smoothing() -> Option<(bool, bool, u32)> {
     None
 }
+
+/// The window is shown through GPUI.
+pub fn set_main_window(_hwnd: isize) {}
+
+pub fn show_main_window() {}

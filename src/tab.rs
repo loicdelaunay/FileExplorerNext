@@ -48,8 +48,8 @@ struct SelCache {
 type OrderKey = (u64, SortColumn, bool, bool);
 
 pub struct Marquee {
-    pub start: egui::Pos2,
-    pub cur: egui::Pos2,
+    pub start: gpui_kit::Point<gpui_kit::Pixels>,
+    pub cur: gpui_kit::Point<gpui_kit::Pixels>,
     pub base: Option<Vec<bool>>,
 }
 

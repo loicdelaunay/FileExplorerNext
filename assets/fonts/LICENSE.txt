@@ -1,0 +1,5 @@
+Material Symbols Rounded (filled and outlined), Copyright Google LLC.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+The font families were renamed ("FEN Symbols", "FEN Symbols Filled") so both
+can be loaded at the same time.

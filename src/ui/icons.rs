@@ -1,49 +1,75 @@
 //! Material Symbols glyphs and file type icons.
 
-pub use egui_material_icons::icons::*;
-use egui_material_icons::MaterialIcon;
+pub use super::icon_data::*;
 
 use crate::fs::known::KnownKind;
 use crate::model::{DriveKind, FileEntry, FileKind};
-use crate::ui::theme::Palette;
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect};
+use crate::ui::theme::{hex, rgb, u, Palette, SEMIBOLD};
+use gpui_kit::prelude::*;
+use gpui_kit::{div, img, px, AnyElement, Div, Hsla, ObjectFit, RenderImage};
+use std::sync::Arc;
 
-pub type Icon = MaterialIcon;
+/// A Material Symbols glyph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Icon {
+    pub glyph: &'static str,
+    pub filled: bool,
+}
 
-/// Filled variant (default font of the crate).
+impl Icon {
+    pub const fn new(glyph: &'static str) -> Icon {
+        Icon { glyph, filled: true }
+    }
+}
+
+/// Filled variant (the default).
 pub fn filled(i: Icon) -> Icon {
-    i.filled()
+    Icon { filled: true, ..i }
 }
 
 pub fn outlined(i: Icon) -> Icon {
-    i.outlined()
+    Icon { filled: false, ..i }
 }
 
-pub fn font(icon: Icon, size: f32) -> FontId {
-    FontId::new(size, icon.font_family())
-}
+pub const FONTS: [&[u8]; 2] = [
+    include_bytes!("../../assets/fonts/symbols-filled.ttf"),
+    include_bytes!("../../assets/fonts/symbols.ttf"),
+];
 
-/// Paints an icon glyph centered at `center`.
-pub fn paint(painter: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) -> Rect {
-    painter.text(center, Align2::CENTER_CENTER, icon.codepoint, font(icon, size), color)
+/// The icon in a square of `size` points.
+pub fn icon(i: Icon, size: f32, color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .size(u(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(if i.filled { "FEN Symbols Filled" } else { "FEN Symbols" })
+        .text_size(u(size))
+        .line_height(u(size))
+        .text_color(color)
+        .child(i.glyph)
 }
 
 /// Icon + color for a file system entry.
-pub fn for_entry(e: &FileEntry, p: &Palette) -> (Icon, Color32) {
+pub fn for_entry(e: &FileEntry, p: &Palette) -> (Icon, Hsla) {
     if e.is_dir {
         if let Some(k) = crate::fs::known::kind_of(&e.path) {
             return (known_icon(k), p.folder);
+        }
+        if e.is_app() {
+            return (filled(ICON_APPS), hex(if p.dark { 0x8AB4F8 } else { 0x1A73E8 }));
         }
         return (filled(ICON_FOLDER), p.folder);
     }
     for_kind(e.kind(), &e.ext, p)
 }
 
-pub fn for_kind(kind: FileKind, ext: &str, p: &Palette) -> (Icon, Color32) {
+pub fn for_kind(kind: FileKind, ext: &str, p: &Palette) -> (Icon, Hsla) {
     let d = p.dark;
     let c = |light: u32, dark: u32| {
         let v = if d { dark } else { light };
-        Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+        hex(v)
     };
     match kind {
         FileKind::Folder => (filled(ICON_FOLDER), p.folder),
@@ -88,11 +114,11 @@ pub fn known_icon(k: KnownKind) -> Icon {
     })
 }
 
-pub fn known_color(k: KnownKind, p: &Palette) -> Color32 {
+pub fn known_color(k: KnownKind, p: &Palette) -> Hsla {
     let d = p.dark;
     let pick = |l: u32, dk: u32| {
         let v = if d { dk } else { l };
-        Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+        hex(v)
     };
     match k {
         KnownKind::Desktop => pick(0x1A73E8, 0x8AB4F8),
@@ -116,90 +142,81 @@ pub fn drive_icon(kind: DriveKind) -> Icon {
     })
 }
 
-/// Paints the icon of an entry in a square `rect`; big folders get a
-/// two-tone Material look.
-pub fn paint_entry_icon(painter: &Painter, rect: Rect, e: &FileEntry, p: &Palette, alpha: f32) {
-    let (icon, color) = for_entry(e, p);
-    let size = rect.height();
-    let color = color.gamma_multiply(alpha);
-    if e.is_dir && size >= 40.0 && crate::fs::known::kind_of(&e.path).is_none() {
-        paint_big_folder(painter, rect, p, alpha);
-        return;
+/// Icon of an entry in a square of `size` points; big folders get a two-tone
+/// Material look. `alpha`: dimmed (hidden, cut).
+pub fn entry_icon(e: &FileEntry, size: f32, p: &Palette, alpha: f32) -> AnyElement {
+    let (i, color) = for_entry(e, p);
+    if e.is_dir && size >= 40.0 && crate::fs::known::kind_of(&e.path).is_none() && !e.is_app() {
+        return big_folder(size, p, alpha, &[]);
     }
-    paint(painter, rect.center(), icon, size, color);
+    let mut d = icon(i, size, color.opacity(alpha)).relative();
     if size >= 40.0 && !e.is_dir && matches!(e.kind(), FileKind::Other) && !e.ext.is_empty() {
         // Extension badge on generic documents.
         let label: String = e.ext.chars().take(4).collect::<String>().to_uppercase();
-        let font = crate::ui::theme::semibold((size * 0.16).max(9.0));
-        painter.text(
-            rect.center() + egui::vec2(0.0, size * 0.12),
-            Align2::CENTER_CENTER,
-            label,
-            font,
-            p.on_surface_variant.gamma_multiply(alpha),
+        d = d.child(
+            div()
+                .absolute()
+                .inset_0()
+                .pt(u(size * 0.24))
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(gpui_kit::SharedString::from(".SystemUIFont"))
+                .font_weight(SEMIBOLD)
+                .text_size(u((size * 0.16).max(9.0)))
+                .text_color(p.on_surface_variant.opacity(alpha))
+                .child(label),
         );
     }
+    d.into_any_element()
 }
 
-/// A flat two-tone folder drawn with shapes (crisp at every size).
-/// Large folder icon with pictures peeking out of it (Windows 11 style):
-/// back of the folder, up to two photos, then the front flap over them.
-pub fn paint_folder_previews(painter: &Painter, rect: Rect, p: &Palette, alpha: f32, texs: &[egui::TextureHandle]) {
-    let s = rect.height();
-    let w = s;
-    let h = s * 0.78;
-    let r = rect.center() - egui::vec2(w / 2.0, h / 2.0 - s * 0.02);
-    let back = Rect::from_min_size(r, egui::vec2(w, h));
-    let radius = (s * 0.07) as u8;
-    let tab = Rect::from_min_size(back.min - egui::vec2(0.0, s * 0.06), egui::vec2(w * 0.42, s * 0.2));
-    painter.rect_filled(tab, radius, p.folder_dark.gamma_multiply(alpha));
-    painter.rect_filled(back, radius, p.folder_dark.gamma_multiply(alpha));
+/// A flat two-tone folder, with up to two pictures peeking out of it
+/// (Windows 11 style) when `previews` are given.
+pub fn big_folder(size: f32, p: &Palette, alpha: f32, previews: &[Arc<RenderImage>]) -> AnyElement {
+    let s = size;
+    let (w, h) = (s, s * 0.78);
+    let top = s / 2.0 - h / 2.0 + s * 0.02;
+    let radius = u(s * 0.07);
+    let (area_w, area_h) = (w * 0.84, h * 0.8);
+    let n = previews.len().min(2);
+    let mut d = div()
+        .flex_none()
+        .relative()
+        .size(u(s))
+        .child(div().absolute().left_0().top(u(top - s * 0.06)).w(u(w * 0.42)).h(u(s * 0.2)).rounded(radius).bg(p.folder_dark.opacity(alpha)))
+        .child(div().absolute().left_0().top(u(top)).w(u(w)).h(u(h)).rounded(radius).bg(p.folder_dark.opacity(alpha)));
     // Photos: the second one behind, shifted right and up.
-    let area_w = w * 0.84;
-    let area_h = h * 0.8;
-    let n = texs.len().min(2);
-    for (i, tex) in texs.iter().take(2).enumerate().rev() {
-        let size = tex.size_vec2();
-        let k = (area_w / size.x).min(area_h / size.y);
-        let d = size * k;
-        let shift = if n == 2 && i == 1 { egui::vec2(w * 0.07, -h * 0.07) } else if n == 2 { egui::vec2(-w * 0.04, 0.0) } else { egui::Vec2::ZERO };
-        let c = egui::pos2(back.center().x, back.min.y + h * 0.07 + d.y / 2.0) + shift;
-        let pr = Rect::from_center_size(c, d);
+    for (i, tex) in previews.iter().take(2).enumerate().rev() {
+        let sz = tex.size(0);
+        let (tw, th) = (i32::from(sz.width).max(1) as f32, i32::from(sz.height).max(1) as f32);
+        let k = (area_w / tw).min(area_h / th);
+        let (dw, dh) = (tw * k, th * k);
+        let (dx, dy) = if n == 2 && i == 1 { (w * 0.07, -h * 0.07) } else if n == 2 { (-w * 0.04, 0.0) } else { (0.0, 0.0) };
         let border = (s * 0.018).max(1.5);
-        let cr = (s * 0.03) as u8;
-        painter.rect_filled(pr.expand(border), cr, Color32::WHITE.gamma_multiply(alpha));
-        painter.add(
-            egui::epaint::RectShape::filled(pr, cr, Color32::WHITE.gamma_multiply(alpha))
-                .with_texture(tex.id(), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))),
+        d = d.child(
+            div()
+                .absolute()
+                .left(u((w - dw) / 2.0 + dx - border))
+                .top(u(top + h * 0.07 + dy - border))
+                .p(u(border))
+                .rounded(u(s * 0.03))
+                .bg(rgb(255, 255, 255).opacity(alpha))
+                .child(img(tex.clone()).w(u(dw)).h(u(dh)).object_fit(ObjectFit::Fill).rounded(u(s * 0.03)).opacity(alpha)),
         );
     }
-    // Front flap, lower than usual so the photos show.
-    let front = Rect::from_min_max(back.min + egui::vec2(0.0, h * 0.6), back.max);
-    painter.rect_filled(front, radius, p.folder.gamma_multiply(alpha));
-    painter.hline(
-        front.x_range().shrink(radius as f32),
-        front.min.y + 1.0,
-        egui::Stroke::new((s * 0.012).max(1.0), Color32::from_white_alpha((40.0 * alpha) as u8)),
-    );
-}
-
-pub fn paint_big_folder(painter: &Painter, rect: Rect, p: &Palette, alpha: f32) {
-    let s = rect.height();
-    let w = s;
-    let h = s * 0.78;
-    let r = rect.center() - egui::vec2(w / 2.0, h / 2.0 - s * 0.02);
-    let back = Rect::from_min_size(r, egui::vec2(w, h));
-    let radius = (s * 0.07) as u8;
-    // tab
-    let tab = Rect::from_min_size(back.min - egui::vec2(0.0, s * 0.06), egui::vec2(w * 0.42, s * 0.2));
-    painter.rect_filled(tab, radius, p.folder_dark.gamma_multiply(alpha));
-    painter.rect_filled(back, radius, p.folder_dark.gamma_multiply(alpha));
-    let front = Rect::from_min_max(back.min + egui::vec2(0.0, h * 0.16), back.max);
-    painter.rect_filled(front, radius, p.folder.gamma_multiply(alpha));
-    // subtle highlight line
-    painter.hline(
-        front.x_range().shrink(radius as f32),
-        front.min.y + 1.0,
-        egui::Stroke::new((s * 0.012).max(1.0), Color32::from_white_alpha((40.0 * alpha) as u8)),
-    );
+    // Front flap, lower when there are photos.
+    let cut = if n > 0 { 0.6 } else { 0.16 };
+    d.child(
+        div()
+            .absolute()
+            .left_0()
+            .top(u(top + h * cut))
+            .w(u(w))
+            .h(u(h * (1.0 - cut)))
+            .rounded(radius)
+            .bg(p.folder.opacity(alpha))
+            .child(div().absolute().left(radius).right(radius).top(px(1.0)).h(u((s * 0.012).max(1.0))).bg(rgb(255, 255, 255).opacity(0.16 * alpha))),
+    )
+    .into_any_element()
 }

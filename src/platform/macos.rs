@@ -1,19 +1,15 @@
 //! macOS integration: Quick Look thumbnails and Finder icons, file
-//! clipboard, volumes, drag and drop to other applications, Dock behaviour.
+//! clipboard, volumes, start at login.
 
 use super::ShellImage;
 use crate::i18n::t;
 use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_OFFLINE, ATTR_READONLY};
 use objc2::rc::{autoreleasepool, Retained};
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{define_class, msg_send, sel, AnyThread, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent,
-    NSEventModifierFlags, NSEventType, NSWorkspace,
-};
+use objc2::AnyThread;
+use objc2_app_kit::NSWorkspace;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo};
-use objc2_foundation::{NSArray, NSError, NSLocale, NSPoint, NSString, NSUserDefaults, NSURL};
+use objc2_foundation::{NSError, NSLocale, NSString, NSUserDefaults, NSURL};
 use objc2_quick_look_thumbnailing::{
     QLThumbnailGenerationRequest, QLThumbnailGenerationRequestRepresentationTypes as Types, QLThumbnailGenerator, QLThumbnailRepresentation,
 };
@@ -325,111 +321,7 @@ pub fn background_thread_priority() {
 }
 
 // ---------------------------------------------------------------------------
-// Application: Dock, Finder, menu bar
-
-define_class!(
-    // SAFETY: NSObject has no subclassing requirements; no Drop.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "FENAppHandler"]
-    struct AppHandler;
-
-    impl AppHandler {
-        /// Folders opened from the Finder ("Open with", dropped on the Dock
-        /// icon, `open -a`).
-        #[unsafe(method(openDocuments:reply:))]
-        fn open_documents(&self, event: &AnyObject, _reply: &AnyObject) {
-            let mut args = Vec::new();
-            // SAFETY: NSAppleEventDescriptor methods; '----' is the direct
-            // object, a list of files (indexes start at 1).
-            unsafe {
-                let list: Option<Retained<AnyObject>> = msg_send![event, paramDescriptorForKeyword: four(b"----")];
-                if let Some(list) = list {
-                    let n: isize = msg_send![&*list, numberOfItems];
-                    for i in 1..=n {
-                        let d: Option<Retained<AnyObject>> = msg_send![&*list, descriptorAtIndex: i];
-                        let url: Option<Retained<NSURL>> = d.and_then(|d| msg_send![&*d, fileURLValue]);
-                        if let Some(p) = url.and_then(|u| u.path()) {
-                            args.push(p.to_string());
-                        }
-                    }
-                }
-            }
-            for a in args {
-                crate::events::emit(crate::events::AppEvent::Activate(vec![a]));
-            }
-        }
-
-        /// "Quit" of the menu bar: through the app, which asks about an
-        /// unsaved text first. Hidden, there is nothing to ask.
-        #[unsafe(method(quitApp:))]
-        fn quit_app(&self, sender: Option<&AnyObject>) {
-            let app = NSApplication::sharedApplication(self.mtm());
-            if app.isHidden() {
-                app.terminate(sender);
-            } else {
-                crate::events::emit(crate::events::AppEvent::Quit);
-            }
-        }
-    }
-
-    unsafe impl NSObjectProtocol for AppHandler {}
-);
-
-fn four(s: &[u8; 4]) -> u32 {
-    u32::from_be_bytes(*s)
-}
-
-/// Once the application runs: requests of the Finder, "Quit" menu.
-pub fn setup_app() {
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    // SAFETY: selectors defined above with matching signatures; the handler
-    // is leaked, hence valid for ever (neither object retains it).
-    unsafe {
-        let handler: Retained<AppHandler> = msg_send![AppHandler::alloc(mtm), init];
-        let handler: &'static AppHandler = &*Retained::into_raw(handler);
-        let mgr: Retained<AnyObject> = msg_send![objc2::class!(NSAppleEventManager), sharedAppleEventManager];
-        let _: () = msg_send![&*mgr, setEventHandler: handler, andSelector: sel!(openDocuments:reply:), forEventClass: four(b"aevt"), andEventID: four(b"odoc")];
-        if let Some(menu) = NSApplication::sharedApplication(mtm).mainMenu() {
-            for item in menu.itemArray() {
-                let Some(sub) = item.submenu() else { continue };
-                for it in sub.itemArray() {
-                    if it.action() == Some(sel!(terminate:)) {
-                        it.setTarget(Some(handler));
-                        it.setAction(Some(sel!(quitApp:)));
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Closing the window hides the application, as Cmd+H does: a click on its
-/// Dock icon shows it again at once.
-pub fn hide_main_window() -> bool {
-    match MainThreadMarker::new() {
-        Some(mtm) => {
-            NSApplication::sharedApplication(mtm).hide(None);
-            true
-        }
-        None => false,
-    }
-}
-
-pub fn is_app_hidden() -> bool {
-    MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isHidden())
-}
-
-pub fn show_main_window() {
-    dispatch2::DispatchQueue::main().exec_async(|| {
-        if let Some(mtm) = MainThreadMarker::new() {
-            let app = NSApplication::sharedApplication(mtm);
-            app.unhide(None);
-            #[allow(deprecated)]
-            app.activateIgnoringOtherApps(true);
-        }
-    });
-}
+// Start at login
 
 fn launch_agent() -> Option<PathBuf> {
     Some(dirs::home_dir()?.join("Library/LaunchAgents/io.github.loicdelaunay.FileExplorerNext.plist"))
@@ -472,73 +364,13 @@ pub fn set_launch_at_startup(exe: Option<&Path>) -> Result<(), String> {
     std::fs::write(&file, body).map_err(|e| e.to_string())
 }
 
-// ---------------------------------------------------------------------------
-// Drag to other applications
-
-define_class!(
-    // SAFETY: NSObject has no subclassing requirements; no Drop.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "FENDragSource"]
-    struct DragSource;
-
-    unsafe impl NSObjectProtocol for DragSource {}
-
-    unsafe impl NSDraggingSource for DragSource {
-        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
-        fn mask(&self, _session: &NSDraggingSession, _context: NSDraggingContext) -> NSDragOperation {
-            NSDragOperation::Copy | NSDragOperation::Move | NSDragOperation::Link | NSDragOperation::Generic
-        }
-    }
-);
-
+/// Drags to other applications go through GPUI.
 pub fn has_native_drag() -> bool {
-    true
+    false
 }
 
-pub fn start_native_drag(paths: &[PathBuf]) -> bool {
-    let Some(mtm) = MainThreadMarker::new() else { return false };
-    autoreleasepool(|_| {
-        let app = NSApplication::sharedApplication(mtm);
-        let Some(window) = app.keyWindow().or_else(|| app.mainWindow()) else { return false };
-        let Some(view) = window.contentView() else { return false };
-        let at: NSPoint = window.mouseLocationOutsideOfEventStream();
-        let Some(event) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-            NSEventType::LeftMouseDragged,
-            at,
-            NSEventModifierFlags::empty(),
-            objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
-            window.windowNumber(),
-            None,
-            0,
-            1,
-            1.0,
-        ) else {
-            return false;
-        };
-        let p = view.convertPoint_fromView(at, None);
-        let ws = NSWorkspace::sharedWorkspace();
-        let items: Vec<Retained<NSDraggingItem>> = paths
-            .iter()
-            .enumerate()
-            .map(|(i, path)| {
-                let url = file_url(path);
-                let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), ProtocolObject::from_ref(&*url));
-                // The first ones are drawn, slightly spread.
-                let off = i.min(4) as f64 * 4.0;
-                let frame = CGRect { origin: CGPoint { x: p.x - 16.0 + off, y: p.y - 16.0 + off }, size: CGSize { width: 32.0, height: 32.0 } };
-                let icon = (i < 5).then(|| ws.iconForFile(&NSString::from_str(&path.to_string_lossy())));
-                // SAFETY: an NSImage is a valid content.
-                unsafe { item.setDraggingFrame_contents(frame, icon.as_deref().map(|i| i as &AnyObject)) };
-                item
-            })
-            .collect();
-        // SAFETY: plain init. Leaked: must outlive the session.
-        let source: Retained<DragSource> = unsafe { msg_send![DragSource::alloc(mtm), init] };
-        view.beginDraggingSessionWithItems_event_source(&NSArray::from_retained_slice(&items), &event, ProtocolObject::from_ref(&*source));
-        std::mem::forget(source);
-        true
-    })
+pub fn start_native_drag(_paths: &[PathBuf]) -> bool {
+    false
 }
 
 // ---------------------------------------------------------------------------

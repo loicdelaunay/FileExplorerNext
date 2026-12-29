@@ -167,7 +167,15 @@ impl FileEntry {
         }
     }
 
+    /// A macOS application: a folder shown and opened as one item.
+    pub fn is_app(&self) -> bool {
+        cfg!(target_os = "macos") && self.is_dir && self.name.ends_with(".app")
+    }
+
     pub fn type_name(&self) -> String {
+        if self.is_app() {
+            return t("Application").to_string();
+        }
         if self.is_dir {
             return t("File folder").to_string();
         }

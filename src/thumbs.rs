@@ -5,17 +5,17 @@
 //!   first even while scrolling quickly through thousands of photos.
 //! * Workers (one per core) check the SQLite cache (QOI blobs keyed by
 //!   path + mtime + size) before decoding.
-//! * Textures are uploaded straight from the workers and kept in an LRU
-//!   bounded by GPU memory.
+//! * Pictures are kept in an LRU bounded in memory; what is evicted must
+//!   also leave the GPU ([`take_dropped`]).
 //! * Navigating bumps a generation counter which drops stale requests.
 
 use crate::model::{FileEntry, FileKind};
-use egui::{ColorImage, TextureHandle, TextureOptions};
+use gpui_kit::RenderImage;
 use parking_lot::{Condvar, Mutex};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub const THUMB_SIZE: u32 = 256;
 const MEMORY_BUDGET: usize = 400 * 1024 * 1024;
@@ -53,7 +53,7 @@ pub fn icon_bucket(px: u32) -> u32 {
 
 enum SlotState {
     Pending(u64),
-    Ready(TextureHandle),
+    Ready(Arc<RenderImage>),
     Failed,
 }
 
@@ -130,6 +130,10 @@ pub fn init() {
 /// `px`: size of the icon on screen in physical pixels; `thumb`: the view
 /// is large enough to show content thumbnails.
 fn mode_for(e: &FileEntry, system_icons: bool, px: u32, thumb: bool) -> Option<(ThumbKey, Mode)> {
+    if e.is_app() {
+        let size = icon_bucket(px);
+        return Some((ThumbKey::Icon(e.path.clone(), size), Mode::Icon));
+    }
     if e.is_dir || e.is_virtual() {
         return None;
     }
@@ -169,14 +173,14 @@ pub fn eligible(e: &FileEntry, system_icons: bool) -> bool {
 }
 
 /// Returns the thumbnail texture if ready, otherwise schedules it.
-pub fn get(e: &FileEntry, system_icons: bool) -> Option<TextureHandle> {
+pub fn get(e: &FileEntry, system_icons: bool) -> Option<Arc<RenderImage>> {
     get_sized(e, system_icons, 256, true)
 }
 
 /// Like [`get`] for an icon shown at `px` physical pixels: system icons are
 /// produced at that exact designed size (crisp, never rescaled), content
 /// thumbnails only when `thumb` (large views).
-pub fn get_sized(e: &FileEntry, system_icons: bool, px: u32, thumb: bool) -> Option<TextureHandle> {
+pub fn get_sized(e: &FileEntry, system_icons: bool, px: u32, thumb: bool) -> Option<Arc<RenderImage>> {
     let (key, mode) = mode_for(e, system_icons, px, thumb)?;
     let inn = inner();
     let frame = inn.frame.load(Ordering::Relaxed);
@@ -249,7 +253,7 @@ pub fn begin_frame() {
             if total <= MEMORY_BUDGET * 3 / 4 {
                 break;
             }
-            slots.remove(&k);
+            forget(slots.remove(&k));
             total = total.saturating_sub(b);
         }
         inn.bytes.store(total as u64, Ordering::Relaxed);
@@ -284,13 +288,43 @@ pub fn invalidate(paths: &std::collections::HashSet<std::path::PathBuf>) {
     for k in keys {
         if let Some(slot) = slots.remove(&k) {
             inn.bytes.fetch_sub(slot.bytes as u64, Ordering::Relaxed);
+            forget(Some(slot));
         }
+    }
+}
+
+/// A picture for the UI (`img(...)`).
+pub fn to_render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
+    // GPUI wants BGRA.
+    for p in img.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)]))
+}
+
+/// Pictures no longer kept: the UI releases them from the GPU.
+static DROPPED: Mutex<Vec<Arc<RenderImage>>> = Mutex::new(Vec::new());
+
+pub fn take_dropped() -> Vec<Arc<RenderImage>> {
+    std::mem::take(&mut *DROPPED.lock())
+}
+
+/// Releases a picture kept elsewhere (preview pane).
+pub fn drop_later(tex: Option<Arc<RenderImage>>) {
+    DROPPED.lock().extend(tex);
+}
+
+fn forget(slot: Option<Slot>) {
+    if let Some(Slot { state: SlotState::Ready(t), .. }) = slot {
+        DROPPED.lock().push(t);
     }
 }
 
 pub fn clear_memory() {
     let inn = inner();
-    inn.slots.lock().clear();
+    for (_, slot) in inn.slots.lock().drain() {
+        forget(Some(slot));
+    }
     inn.bytes.store(0, Ordering::Relaxed);
 }
 
@@ -320,20 +354,9 @@ fn worker() {
         if timing_enabled() {
             eprintln!("thumb {:?} in {:?}", job.path.file_name().unwrap_or_default(), t0.elapsed());
         }
-        // Upload outside of the slots lock.
-        let tex = img.and_then(|img| {
-            let ctx = crate::events::egui_ctx()?;
-            let size = [img.width() as usize, img.height() as usize];
-            let color = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-            let tex = ctx.load_texture(
-                "thumb",
-                color,
-                TextureOptions {
-                    mipmap_mode: Some(egui::TextureFilter::Linear),
-                    ..TextureOptions::LINEAR
-                },
-            );
-            Some((tex, size[0] * size[1] * 4 * 4 / 3))
+        let tex = img.map(|img| {
+            let bytes = img.width() as usize * img.height() as usize * 4;
+            (to_render_image(img), bytes)
         });
         let mut slots = inn.slots.lock();
         let Some(slot) = slots.get_mut(&job.key) else { continue };

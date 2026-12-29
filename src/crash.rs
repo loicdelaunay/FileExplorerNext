@@ -53,6 +53,11 @@ pub fn install() {
     }));
 }
 
+/// Notes a serious error that is not a panic.
+pub fn log(msg: &str) {
+    append(&format!("=== {} {FATAL} v{} (application closed)\n{msg}\n", crate::util::now_unix(), env!("CARGO_PKG_VERSION")));
+}
+
 fn append(entry: &str) {
     let Some(path) = log_path() else { return };
     if let Some(dir) = path.parent() {

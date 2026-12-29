@@ -1755,3 +1755,34 @@ pub fn locking_processes(path: &Path) -> Vec<String> {
         out
     }
 }
+
+/// Per-program graphics preference of Windows (Settings > Display >
+/// Graphics): 1 = power saving, 2 = high performance.
+pub fn set_gpu_preference(mode: crate::settings::GpuMode) {
+    use crate::settings::GpuMode;
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    const KEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.to_string_lossy();
+    let current = reg_get_sz(HKEY_CURRENT_USER, KEY, Some(&exe));
+    match mode {
+        // The user's own choice in the Windows settings is left alone.
+        GpuMode::Auto => {
+            if current.as_deref().is_some_and(|c| c.ends_with("FenSet=1;")) {
+                let _ = reg_delete_value(HKEY_CURRENT_USER, KEY, Some(&exe));
+            }
+        }
+        GpuMode::LowPower | GpuMode::HighPerformance => {
+            let n = if mode == GpuMode::LowPower { 1 } else { 2 };
+            let want = format!("GpuPreference={n};FenSet=1;");
+            if current.as_deref() != Some(&want) {
+                let _ = reg_set_sz(HKEY_CURRENT_USER, KEY, Some(&exe), &want);
+            }
+        }
+    }
+}
+
+/// Folders opened as one item only exist on macOS.
+pub fn is_package(_path: &Path) -> bool {
+    false
+}

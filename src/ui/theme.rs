@@ -1,65 +1,83 @@
-//! Material 3 color system generated from a seed (accent) color, and the
-//! mapping of those roles onto egui's style.
+//! Material 3 color system generated from a seed (accent) color, mapped onto
+//! the theme of the component library; interface scale and fonts.
 
-use egui::{Color32, CornerRadius, FontFamily, FontId, Shadow, Stroke, TextStyle};
+use crate::settings::TextRendering;
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::{px, BoxShadow, FontWeight, Hsla, Pixels, Rgba, SharedString};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
-    pub primary: Color32,
-    pub on_primary: Color32,
-    pub primary_container: Color32,
-    pub on_primary_container: Color32,
-    pub secondary_container: Color32,
-    pub on_secondary_container: Color32,
-    pub tertiary: Color32,
-    pub surface: Color32,
-    pub surface_lowest: Color32,
-    pub surface_low: Color32,
-    pub surface_container: Color32,
-    pub surface_high: Color32,
-    pub surface_highest: Color32,
-    pub on_surface: Color32,
-    pub on_surface_variant: Color32,
-    pub outline: Color32,
-    pub outline_variant: Color32,
-    pub error: Color32,
-    pub on_error: Color32,
-    pub error_container: Color32,
-    pub success: Color32,
-    pub warning: Color32,
-    pub scrim: Color32,
-    pub shadow: Color32,
+    pub primary: Hsla,
+    pub on_primary: Hsla,
+    pub primary_container: Hsla,
+    pub on_primary_container: Hsla,
+    pub secondary_container: Hsla,
+    pub on_secondary_container: Hsla,
+    pub tertiary: Hsla,
+    pub surface: Hsla,
+    pub surface_lowest: Hsla,
+    pub surface_low: Hsla,
+    pub surface_container: Hsla,
+    pub surface_high: Hsla,
+    pub surface_highest: Hsla,
+    pub on_surface: Hsla,
+    pub on_surface_variant: Hsla,
+    pub outline: Hsla,
+    pub outline_variant: Hsla,
+    pub error: Hsla,
+    pub on_error: Hsla,
+    pub error_container: Hsla,
+    pub success: Hsla,
+    pub warning: Hsla,
+    pub scrim: Hsla,
+    pub shadow: Hsla,
     /// Window chrome background (title bar, toolbars, navigation pane).
-    pub bg: Color32,
+    pub bg: Hsla,
     /// Background of the main content card.
-    pub card: Color32,
-    pub folder: Color32,
-    pub folder_dark: Color32,
+    pub card: Hsla,
+    pub folder: Hsla,
+    pub folder_dark: Hsla,
 }
 
 impl Palette {
     /// State layer (hover) on top of a surface.
-    pub fn hover(&self) -> Color32 {
-        self.on_surface.gamma_multiply(0.08)
+    pub fn hover(&self) -> Hsla {
+        self.on_surface.opacity(0.08)
     }
-    pub fn pressed(&self) -> Color32 {
-        self.on_surface.gamma_multiply(0.12)
+    pub fn pressed(&self) -> Hsla {
+        self.on_surface.opacity(0.12)
     }
-    pub fn selection(&self) -> Color32 {
+    pub fn selection(&self) -> Hsla {
         self.secondary_container
     }
-    pub fn selection_hover(&self) -> Color32 {
+    pub fn selection_hover(&self) -> Hsla {
         blend(self.secondary_container, self.on_secondary_container, 0.08)
     }
-    pub fn focus_ring(&self) -> Color32 {
+    pub fn focus_ring(&self) -> Hsla {
         self.primary
     }
 }
 
-pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+pub fn rgb(r: u8, g: u8, b: u8) -> Hsla {
+    Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }.into()
+}
+
+pub fn hex(v: u32) -> Hsla {
+    rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+fn black(alpha: u8) -> Hsla {
+    rgb(0, 0, 0).opacity(alpha as f32 / 255.0)
+}
+
+/// `a` with `t` (0..1) of `b`.
+pub fn blend(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let (a, b): (Rgba, Rgba) = (a.into(), b.into());
+    let l = |x: f32, y: f32| x + (y - x) * t;
+    Rgba { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: 1.0 }.into()
 }
 
 // ---------------------------------------------------------------------------
@@ -138,7 +156,7 @@ fn lch_to_rgb(l: f32, c: f32, h: f32) -> Option<[f32; 3]> {
 }
 
 /// Color with the given hue/chroma at tone `t` (0..100), chroma reduced to fit sRGB.
-fn tone(hue: f32, chroma: f32, t: f32) -> Color32 {
+fn tone(hue: f32, chroma: f32, t: f32) -> Hsla {
     let t = t.clamp(0.0, 100.0);
     if let Some(c) = lch_to_rgb(t, chroma, hue) {
         return to_c32(c);
@@ -158,8 +176,8 @@ fn tone(hue: f32, chroma: f32, t: f32) -> Color32 {
     to_c32(best)
 }
 
-fn to_c32(c: [f32; 3]) -> Color32 {
-    Color32::from_rgb(
+fn to_c32(c: [f32; 3]) -> Hsla {
+    rgb(
         (c[0] * 255.0).round() as u8,
         (c[1] * 255.0).round() as u8,
         (c[2] * 255.0).round() as u8,
@@ -194,17 +212,17 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             on_surface_variant: nv(30.0),
             outline: nv(50.0),
             outline_variant: nv(80.0),
-            error: Color32::from_rgb(0xB3, 0x26, 0x1E),
-            on_error: Color32::WHITE,
-            error_container: Color32::from_rgb(0xF9, 0xDE, 0xDC),
-            success: Color32::from_rgb(0x1E, 0x8E, 0x3E),
-            warning: Color32::from_rgb(0xC2, 0x6B, 0x00),
-            scrim: Color32::from_black_alpha(90),
-            shadow: Color32::from_black_alpha(40),
+            error: rgb(0xB3, 0x26, 0x1E),
+            on_error: rgb(0xFF, 0xFF, 0xFF),
+            error_container: rgb(0xF9, 0xDE, 0xDC),
+            success: rgb(0x1E, 0x8E, 0x3E),
+            warning: rgb(0xC2, 0x6B, 0x00),
+            scrim: black(90),
+            shadow: black(40),
             bg: n(94.0),
             card: n(99.0),
-            folder: Color32::from_rgb(0xF2, 0xB7, 0x05),
-            folder_dark: Color32::from_rgb(0xD9, 0x9A, 0x00),
+            folder: rgb(0xF2, 0xB7, 0x05),
+            folder_dark: rgb(0xD9, 0x9A, 0x00),
         }
     } else {
         Palette {
@@ -226,140 +244,145 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             on_surface_variant: nv(80.0),
             outline: nv(60.0),
             outline_variant: nv(30.0),
-            error: Color32::from_rgb(0xF2, 0xB8, 0xB5),
-            on_error: Color32::from_rgb(0x60, 0x14, 0x10),
-            error_container: Color32::from_rgb(0x8C, 0x1D, 0x18),
-            success: Color32::from_rgb(0x81, 0xC9, 0x95),
-            warning: Color32::from_rgb(0xFF, 0xB9, 0x5C),
-            scrim: Color32::from_black_alpha(140),
-            shadow: Color32::from_black_alpha(90),
+            error: rgb(0xF2, 0xB8, 0xB5),
+            on_error: rgb(0x60, 0x14, 0x10),
+            error_container: rgb(0x8C, 0x1D, 0x18),
+            success: rgb(0x81, 0xC9, 0x95),
+            warning: rgb(0xFF, 0xB9, 0x5C),
+            scrim: black(140),
+            shadow: black(90),
             bg: n(10.0),
             card: n(14.0),
-            folder: Color32::from_rgb(0xFF, 0xC8, 0x3D),
-            folder_dark: Color32::from_rgb(0xE0, 0xA4, 0x1A),
+            folder: rgb(0xFF, 0xC8, 0x3D),
+            folder_dark: rgb(0xE0, 0xA4, 0x1A),
         }
     }
 }
 
-pub const FONT_SEMIBOLD: &str = "semibold";
+// ---------------------------------------------------------------------------
+// Sizes and fonts
 
-pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(FONT_SEMIBOLD.into()))
+static SCALE: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0
+
+/// Interface scale (Options > Appearance).
+pub fn scale() -> f32 {
+    f32::from_bits(SCALE.load(Ordering::Relaxed))
 }
 
-pub fn body(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
+/// Every size of the interface goes through this: `v` points at the chosen
+/// interface scale.
+pub fn u(v: f32) -> Pixels {
+    px(v * scale())
 }
 
-pub fn apply(ctx: &egui::Context, p: &Palette) {
-    let mut style = (*ctx.global_style()).clone();
-    let mut v = if p.dark {
-        egui::Visuals::dark()
+/// Weight of titles, buttons and selected names.
+pub const SEMIBOLD: FontWeight = FontWeight::SEMIBOLD;
+
+/// Shadow of menus and floating bars.
+pub fn popup_shadow() -> Vec<BoxShadow> {
+    shadow(4.0, 16.0)
+}
+
+/// Shadow of dialogs.
+pub fn dialog_shadow() -> Vec<BoxShadow> {
+    shadow(8.0, 28.0)
+}
+
+fn shadow(y: f32, blur: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: pal().shadow,
+        offset: gpui_kit::point(px(0.0), u(y)),
+        blur_radius: u(blur),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+thread_local! {
+    static PALETTE: Cell<Option<Palette>> = const { Cell::new(None) };
+}
+
+/// Current colors (UI thread).
+pub fn pal() -> Palette {
+    PALETTE.with(|c| c.get()).unwrap_or_else(|| palette([0x0B, 0x57, 0xD0], false))
+}
+
+/// Interface font, by order of preference.
+fn font_family() -> &'static str {
+    if cfg!(windows) {
+        "Segoe UI"
     } else {
-        egui::Visuals::light()
-    };
-    v.dark_mode = p.dark;
-    v.override_text_color = None;
-    v.panel_fill = p.bg;
-    v.window_fill = p.surface_container;
-    v.window_stroke = Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6));
-    v.window_corner_radius = CornerRadius::same(20);
-    v.menu_corner_radius = CornerRadius::same(12);
-    v.window_shadow = Shadow {
-        offset: [0, 8],
-        blur: 28,
-        spread: 0,
-        color: p.shadow,
-    };
-    v.popup_shadow = Shadow {
-        offset: [0, 4],
-        blur: 16,
-        spread: 0,
-        color: p.shadow,
-    };
-    v.extreme_bg_color = p.surface_highest;
-    v.text_edit_bg_color = Some(p.surface_highest);
-    v.faint_bg_color = p.surface_low;
-    v.code_bg_color = p.surface_high;
-    v.hyperlink_color = p.primary;
-    v.error_fg_color = p.error;
-    v.warn_fg_color = p.warning;
-    v.selection.bg_fill = p.primary.gamma_multiply(0.35);
-    v.selection.stroke = Stroke::new(1.0, p.on_surface);
-    v.text_cursor.stroke = Stroke::new(2.0, p.primary);
-    v.button_frame = true;
-    v.striped = false;
-    v.indent_has_left_vline = false;
+        // San Francisco on macOS, the desktop's font on Linux.
+        ".SystemUIFont"
+    }
+}
 
-    let radius = CornerRadius::same(10);
-    let w = &mut v.widgets;
-    w.noninteractive.bg_fill = p.bg;
-    w.noninteractive.weak_bg_fill = p.bg;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, p.outline_variant);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, p.on_surface);
-    w.noninteractive.corner_radius = radius;
+pub fn mono_family() -> &'static str {
+    if cfg!(windows) {
+        "Cascadia Mono"
+    } else if cfg!(target_os = "macos") {
+        "Menlo"
+    } else {
+        "DejaVu Sans Mono"
+    }
+}
 
-    w.inactive.bg_fill = p.surface_highest;
-    w.inactive.weak_bg_fill = p.surface_high;
-    w.inactive.bg_stroke = Stroke::NONE;
-    w.inactive.fg_stroke = Stroke::new(1.5, p.on_surface);
-    w.inactive.corner_radius = radius;
-    w.inactive.expansion = 0.0;
-
-    w.hovered.bg_fill = blend(p.surface_highest, p.on_surface, 0.08);
-    w.hovered.weak_bg_fill = blend(p.surface_high, p.on_surface, 0.08);
-    w.hovered.bg_stroke = Stroke::NONE;
-    w.hovered.fg_stroke = Stroke::new(1.5, p.on_surface);
-    w.hovered.corner_radius = radius;
-    w.hovered.expansion = 0.0;
-
-    w.active.bg_fill = blend(p.surface_highest, p.on_surface, 0.12);
-    w.active.weak_bg_fill = blend(p.surface_high, p.on_surface, 0.12);
-    w.active.bg_stroke = Stroke::NONE;
-    w.active.fg_stroke = Stroke::new(1.5, p.on_surface);
-    w.active.corner_radius = radius;
-    w.active.expansion = 0.0;
-
-    w.open.bg_fill = p.secondary_container;
-    w.open.weak_bg_fill = p.secondary_container;
-    w.open.bg_stroke = Stroke::NONE;
-    w.open.fg_stroke = Stroke::new(1.5, p.on_secondary_container);
-    w.open.corner_radius = radius;
-
-    style.visuals = v;
-    let sp = &mut style.spacing;
-    sp.item_spacing = egui::vec2(8.0, 6.0);
-    sp.button_padding = egui::vec2(12.0, 6.0);
-    sp.interact_size = egui::vec2(32.0, 30.0);
-    sp.menu_margin = egui::Margin::same(6);
-    sp.window_margin = egui::Margin::same(20);
-    sp.icon_width = 18.0;
-    sp.icon_width_inner = 10.0;
-    sp.combo_width = 160.0;
-    sp.scroll = egui::style::ScrollStyle {
-        bar_width: 8.0,
-        floating: true,
-        floating_allocated_width: 0.0,
-        dormant_background_opacity: 0.0,
-        dormant_handle_opacity: 0.35,
-        active_background_opacity: 0.0,
-        active_handle_opacity: 0.7,
-        interact_background_opacity: 0.1,
-        interact_handle_opacity: 0.9,
-        ..egui::style::ScrollStyle::floating()
-    };
-    style.text_styles = [
-        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
-        (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Heading, FontId::new(20.0, FontFamily::Name(FONT_SEMIBOLD.into()))),
-        (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
-    ]
-    .into();
-    style.interaction.tooltip_delay = 0.6;
-    style.interaction.selectable_labels = false;
-    style.animation_time = 0.12;
-    ctx.set_global_style(style);
+/// Applies the colors, the scale and the text rendering everywhere,
+/// component library included (text fields, scroll bars).
+pub fn apply(p: &Palette, ui_scale: f32, text: TextRendering, cx: &mut gpui_kit::App) {
+    use gpui_kit::TextRenderingMode as M;
+    PALETTE.with(|c| c.set(Some(*p)));
+    SCALE.store(ui_scale.clamp(0.5, 3.0).to_bits(), Ordering::Relaxed);
+    cx.set_text_rendering_mode(match text {
+        TextRendering::System => M::PlatformDefault,
+        TextRendering::ClearType => M::Subpixel,
+        TextRendering::Smooth => M::Grayscale,
+    });
+    Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+    let th = Theme::global_mut(cx);
+    if cfg!(windows) {
+        th.font_family = SharedString::from(font_family());
+    }
+    th.mono_font_family = SharedString::from(mono_family());
+    th.font_size = u(13.5);
+    th.mono_font_size = u(12.5);
+    th.radius = u(10.0);
+    th.radius_lg = u(12.0);
+    let c = &mut th.colors;
+    c.background = p.surface_highest;
+    c.foreground = p.on_surface;
+    c.border = p.outline_variant;
+    c.input = p.outline_variant;
+    c.ring = p.primary;
+    c.caret = p.primary;
+    c.selection = p.primary.opacity(0.35);
+    c.muted = p.surface_high;
+    c.muted_foreground = p.on_surface_variant;
+    c.primary = p.primary;
+    c.primary_hover = blend(p.primary, p.on_primary, 0.08);
+    c.primary_active = blend(p.primary, p.on_primary, 0.12);
+    c.primary_foreground = p.on_primary;
+    c.secondary = p.secondary_container;
+    c.secondary_hover = blend(p.secondary_container, p.on_secondary_container, 0.08);
+    c.secondary_active = blend(p.secondary_container, p.on_secondary_container, 0.12);
+    c.secondary_foreground = p.on_secondary_container;
+    c.accent = p.hover();
+    c.accent_foreground = p.on_surface;
+    c.popover = p.surface_container;
+    c.popover_foreground = p.on_surface;
+    c.link = p.primary;
+    c.danger = p.error;
+    c.danger_foreground = p.on_error;
+    c.success = p.success;
+    c.warning = p.warning;
+    c.slider_bar = p.primary;
+    c.slider_thumb = p.primary;
+    c.progress_bar = p.primary;
+    c.scrollbar = gpui_kit::transparent_black();
+    c.scrollbar_thumb = p.on_surface.opacity(0.35);
+    c.scrollbar_thumb_hover = p.on_surface.opacity(0.6);
+    c.title_bar = p.bg;
+    c.window_border = p.outline_variant;
 }
 
 /// Seed color from settings (or the Windows accent color).

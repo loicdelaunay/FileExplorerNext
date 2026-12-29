@@ -36,170 +36,11 @@ mod updater;
 mod ui;
 mod util;
 
+use gpui_kit::{px, size, App, AppContext as _, Bounds, Entity, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions};
 use std::path::PathBuf;
-use std::time::Duration;
-
-struct Shell {
-    app: app::App,
-    last_geometry: Option<([f32; 2], bool)>,
-}
-
-impl eframe::App for Shell {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        #[cfg(windows)]
-        if !self.app.first_frame_done {
-            use raw_window_handle::HasWindowHandle;
-            if let Ok(h) = _frame.window_handle() {
-                if let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() {
-                    platform::set_main_window(w.hwnd.get());
-                }
-            }
-        }
-        let app = &mut self.app;
-        app.apply_theme(&ctx);
-        ui::widgets::set_pal(app.pal);
-        if (ctx.zoom_factor() - app.s.ui_scale).abs() > 0.001 {
-            ctx.set_zoom_factor(app.s.ui_scale);
-        }
-        app.process_events(&ctx);
-        thumbs::begin_frame();
-        ui::titlebar::resize_handles(&ctx);
-        app.handle_keys(&ctx);
-        app.run_cmds(&ctx);
-
-        ui::root(app, ui);
-        ui::dialogs::show(app, &ctx);
-        ui::palette::show(app, &ctx);
-        ui::dialogs::progress(app, &ctx);
-        ui::dialogs::toasts(app, &ctx);
-        ui::dialogs::drag_ghost(app, &ctx);
-        native_drag_out(&ctx);
-        app.run_cmds(&ctx);
-
-        // Remember window size / maximized state.
-        let (size, maximized) = ctx.input(|i| {
-            let vp = i.viewport();
-            (
-                vp.inner_rect.map(|r| [r.width(), r.height()]),
-                vp.maximized.unwrap_or(false),
-            )
-        });
-        if let Some(size) = size {
-            let geo = (size, maximized);
-            if self.last_geometry != Some(geo) {
-                if self.last_geometry.is_some() {
-                    if !maximized {
-                        app.s.window_size = Some(size);
-                    }
-                    app.s.maximized = maximized;
-                    app.mark_settings_dirty();
-                }
-                self.last_geometry = Some(geo);
-            }
-        }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            app.save_settings();
-            let background = app.s.keep_running && !app.quitting && instance::is_server();
-            if !background && app.editor.as_ref().is_some_and(|d| d.dirty()) {
-                // Text edited in the preview pane: ask before quitting.
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if let Some(doc) = app.editor.take() {
-                    app.dialog = Some(app::Dialog::UnsavedEdit { doc: Box::new(doc), quit: true });
-                }
-                app.quitting = false;
-            } else if background {
-                // Stay in the background: the next launch is instant.
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                app.hide_window(&ctx);
-            } else {
-                fs::ops::release_jobs_on_exit();
-            }
-            db::flush();
-        }
-        if !app.first_frame_done {
-            app.first_frame_done = true;
-            // Started in the background (--background): eframe shows the
-            // window after its first frame; hide it again right away.
-            if app.hidden {
-                app.hide_window(&ctx);
-            }
-            if std::env::var_os("FEN_STARTUP_TIMING").is_some() {
-                eprintln!("first frame after {:?}", app.started.elapsed());
-            }
-        }
-        // Light periodic refresh while background work is visible.
-        if app.tab().loading {
-            ctx.request_repaint_after(Duration::from_millis(50));
-        }
-    }
-
-    #[cfg(feature = "glow")]
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        instance::stop();
-        self.app.save_settings();
-        fs::ops::release_jobs_on_exit();
-        db::flush();
-    }
-
-    #[cfg(not(feature = "glow"))]
-    fn on_exit(&mut self) {
-        instance::stop();
-        self.app.save_settings();
-        fs::ops::release_jobs_on_exit();
-        db::flush();
-    }
-
-    /// Clipboard shortcuts are delivered as plain key events (so Ctrl+V works
-    /// even when the clipboard holds files, not text). Text fields still get
-    /// Copy / Cut / Paste: we translate the keys for them here.
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // The native drag swallowed the mouse-up: tell egui the button is released.
-        if RELEASE_AFTER_DRAG.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
-            raw.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::default(),
-            });
-        }
-        if !ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        let events = std::mem::take(&mut raw.events);
-        for ev in events {
-            match &ev {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers.command && !modifiers.alt && !modifiers.shift => match key {
-                    egui::Key::C => raw.events.push(egui::Event::Copy),
-                    egui::Key::X => raw.events.push(egui::Event::Cut),
-                    egui::Key::V => {
-                        if let Some(text) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
-                            let text = text.replace("\r\n", "\n");
-                            if !text.is_empty() {
-                                raw.events.push(egui::Event::Paste(text));
-                            }
-                        }
-                    }
-                    _ => raw.events.push(ev),
-                },
-                _ => raw.events.push(ev),
-            }
-        }
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        self.app.pal.bg.to_normalized_gamma_f32()
-    }
-}
 
 /// The window/taskbar icon, drawn procedurally (no asset files needed).
-fn app_icon() -> egui::IconData {
+fn app_icon() -> image::RgbaImage {
     let n = 64usize;
     let mut rgba = vec![0u8; n * n * 4];
     let inside_round = |x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32| -> bool {
@@ -228,11 +69,7 @@ fn app_icon() -> egui::IconData {
             }
         }
     }
-    egui::IconData {
-        rgba,
-        width: n as u32,
-        height: n as u32,
-    }
+    image::RgbaImage::from_raw(n as u32, n as u32, rgba).unwrap_or_default()
 }
 
 /// Start location from the command line, accepting Explorer's syntax too:
@@ -263,7 +100,7 @@ pub(crate) fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
     None
 }
 
-fn main() -> eframe::Result {
+fn main() {
     crash::install();
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // Elevated helper (default file manager for every user): do it and exit.
@@ -273,7 +110,7 @@ fn main() -> eframe::Result {
     }
     // Virtual folders (Control Panel...) sent by the Folder verb: Explorer's job.
     if platform::forward_to_explorer(&args) {
-        return Ok(());
+        return;
     }
     // Single instance: hand the launch to the resident instance (instant).
     let new_process = args.iter().any(|a| a == instance::ARG_NEW_PROCESS);
@@ -287,7 +124,7 @@ fn main() -> eframe::Result {
         let rest: Vec<String> = args.iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
         // `--background` (startup) only checks that one is running.
         if instance::forward(&rest, !background) {
-            return Ok(());
+            return;
         }
     }
     platform::remember_main_thread();
@@ -296,64 +133,109 @@ fn main() -> eframe::Result {
         eprintln!("database unavailable: {e}");
     }
     let s = settings::Settings::load();
-    let size = s.window_size.unwrap_or([1280.0, 780.0]);
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("File Explorer")
-        .with_app_id("FileExplorerNext")
-        .with_inner_size(size)
-        .with_min_inner_size([680.0, 420.0])
-        .with_decorations(false)
-        .with_maximized(s.maximized)
-        .with_drag_and_drop(true)
-        .with_visible(!background)
-        .with_icon(app_icon());
-    let options = eframe::NativeOptions {
-        viewport,
-        centered: true,
-        persist_window: false,
-        clipboard_shortcuts: false,
-        // Graphics card chosen in Options > Advanced (automatic by default).
-        #[cfg(feature = "wgpu")]
-        wgpu_options: gpu::wgpu_options(s.gpu_mode, s.gpu_name.clone()),
-        ..Default::default()
-    };
+    gpu::apply(s.gpu_mode);
     if !new_process {
         instance::serve();
     }
-    eframe::run_native(
-        "FileExplorerNext",
-        options,
-        Box::new(move |cc| {
-            Ok(Box::new(Shell {
-                app: app::App::new(&cc.egui_ctx, start, background),
-                last_geometry: None,
-            }))
-        }),
-    )
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets).with_quit_mode(gpui_kit::QuitMode::Explicit);
+    // Folders opened from the Finder, click on the Dock icon.
+    app.on_open_urls(|urls| {
+        let paths = urls.iter().filter_map(|u| util::path_from_file_url(u));
+        events::emit(events::AppEvent::Activate(paths.map(|p| p.to_string_lossy().into_owned()).collect()));
+    });
+    app.on_reopen(|_| events::emit(events::AppEvent::Activate(Vec::new())));
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        let fonts = ui::icons::FONTS.map(std::borrow::Cow::Borrowed).to_vec();
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
+            eprintln!("icons unavailable: {e}");
+        }
+        let mut wake = events::listen();
+        let shell = cx.new(|cx| app::Shell::new(s, start, cx));
+        #[cfg(target_os = "macos")]
+        ui::menus::set_menu_bar(cx);
+        // Workers wake the interface through this task.
+        let weak = shell.downgrade();
+        cx.spawn(async move |cx| {
+            use futures_util::StreamExt as _;
+            while wake.next().await.is_some() {
+                events::woken();
+                if weak.update(cx, |app, cx| app.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let quitting = shell.clone();
+        cx.on_app_quit(move |cx| {
+            quitting.update(cx, |app, _| app.shutdown());
+            async {}
+        })
+        .detach();
+        // The state lives as long as the process, with or without a window.
+        cx.set_global(KeepAlive(shell.clone()));
+        if !background {
+            shell.update(cx, |app, _| app.hidden = false);
+            open_main_window(shell, cx);
+        }
+        events::request_repaint();
+    });
 }
 
-static RELEASE_AFTER_DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct KeepAlive(#[allow(unused)] Entity<app::Shell>);
+impl gpui_kit::Global for KeepAlive {}
 
-/// An internal drag (files) that leaves the window becomes a native drag, so
-/// files can be dropped on other applications (browser upload, mail, other
-/// Explorer windows), like Windows Explorer.
-fn native_drag_out(ctx: &egui::Context) {
-    if !platform::has_native_drag() {
+/// Opens the window on the application's state, as it was left.
+pub(crate) fn open_main_window(shell: Entity<app::Shell>, cx: &mut App) {
+    if shell.read(cx).window.is_some() {
         return;
     }
-    let Some(payload) = egui::DragAndDrop::payload::<app::DragPayload>(ctx) else { return };
-    let (down, hover, latest) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.hover_pos(), i.pointer.latest_pos()));
-    let inside = ctx.content_rect().shrink(2.0);
-    let outside = hover.is_none() || latest.is_some_and(|p| !inside.contains(p));
-    if !(down && outside) || payload.paths.is_empty() {
-        return;
-    }
-    let paths = payload.paths.clone();
-    egui::DragAndDrop::clear_payload(ctx);
-    ctx.stop_dragging();
-    platform::start_native_drag(&paths); // modal until dropped / cancelled
-    RELEASE_AFTER_DRAG.store(true, std::sync::atomic::Ordering::Relaxed);
-    ctx.request_repaint();
+    let (dims, maximized) = shell.read_with(cx, |a, _| (a.s.window_size.unwrap_or([1280.0, 780.0]), a.s.maximized));
+    let bounds = Bounds::centered(None, size(px(dims[0]), px(dims[1])), cx);
+    let options = WindowOptions {
+        window_bounds: Some(if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
+        titlebar: Some(TitlebarOptions {
+            title: Some("File Explorer".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(gpui_kit::point(px(14.0), px(13.0))),
+        }),
+        app_owns_titlebar_drag: true,
+        window_decorations: Some(WindowDecorations::Client),
+        window_min_size: Some(size(px(680.0), px(420.0))),
+        app_id: Some("FileExplorerNext".into()),
+        icon: Some(std::sync::Arc::new(app_icon())),
+        ..Default::default()
+    };
+    let view = shell.clone();
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.on_window_should_close(cx, {
+            let shell = view.clone();
+            move |_, cx| shell.update(cx, |app, cx| app.closing(cx))
+        });
+        #[cfg(windows)]
+        {
+            use raw_window_handle::HasWindowHandle as _;
+            if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(window) {
+                if let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() {
+                    platform::set_main_window(w.hwnd.get());
+                }
+            }
+        }
+        view.update(cx, |app, cx| {
+            app.window = Some(window.window_handle());
+            ui::attach(app, window, cx);
+        });
+        view.clone()
+    });
+    cx.spawn(async move |cx| {
+        if let Err(e) = task.await {
+            // Nothing can be shown: do not stay invisible.
+            crash::log(&format!("window: {e:#}"));
+            eprintln!("cannot open the window: {e:#}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]

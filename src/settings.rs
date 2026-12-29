@@ -20,6 +20,28 @@ pub enum StartPage {
     ThisPc,
 }
 
+/// A value this version does not know (written by another one) is replaced
+/// by the default instead of losing every setting.
+fn or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// How text is drawn (Options > Appearance).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextRendering {
+    /// The system's own settings (ClearType and its contrast on Windows).
+    #[default]
+    System,
+    /// Sub-pixel (ClearType).
+    ClearType,
+    /// Grayscale.
+    Smooth,
+}
+
+impl TextRendering {
+    pub const ALL: [TextRendering; 3] = [TextRendering::System, TextRendering::ClearType, TextRendering::Smooth];
+}
+
 /// Graphics card used to draw the window (needs a restart).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GpuMode {
@@ -30,8 +52,6 @@ pub enum GpuMode {
     LowPower,
     /// Dedicated GPU first.
     HighPerformance,
-    /// The GPU named in `gpu_name` (automatic if it is gone).
-    Named,
 }
 
 /// Which engine performs copies and moves.
@@ -167,7 +187,8 @@ pub struct Settings {
     /// PDF preview quality: 0 fast, 1 normal, 2 high, 3 maximum.
     pub pdf_quality: u8,
     /// Text rendering ("antialiasing"); System = Windows settings (ClearType).
-    pub text_rendering: crate::ui::textrender::TextRendering,
+    #[serde(deserialize_with = "or_default")]
+    pub text_rendering: TextRendering,
     // --- Compression (right-click > Compress) ---
     pub compress_format: crate::compress::Format,
     /// 0 = store ... 5 = ultra.
@@ -177,8 +198,8 @@ pub struct Settings {
     pub compress_solid: bool,
     pub compress_encrypt_names: bool,
     // --- Graphics card ---
+    #[serde(deserialize_with = "or_default")]
     pub gpu_mode: GpuMode,
-    pub gpu_name: String,
     /// Last start that looked at the error log (unix time).
     pub crash_seen: i64,
     // --- Updates (GitHub releases) ---
@@ -206,7 +227,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: ThemePref::System,
-            accent: if cfg!(windows) {
+            accent: if cfg!(any(windows, target_os = "macos")) {
                 Accent::System
             } else {
                 Accent::Rgb(ACCENTS[0].0, ACCENTS[0].1, ACCENTS[0].2)
@@ -256,7 +277,7 @@ impl Default for Settings {
             search_use_index: true,
             search_system_dirs: false,
             index_max_mb: 0,
-            text_rendering: crate::ui::textrender::TextRendering::System,
+            text_rendering: TextRendering::System,
             compress_format: crate::compress::Format::ZipDeflate,
             compress_level: 3,
             compress_threads: 0,
@@ -265,7 +286,6 @@ impl Default for Settings {
             update_check: true,
             update_prereleases: true,
             gpu_mode: GpuMode::Auto,
-            gpu_name: String::new(),
             crash_seen: 0,
             update_skipped: String::new(),
             update_last_check: 0,
@@ -408,7 +428,6 @@ impl Settings {
                 self.update_prereleases = d.update_prereleases;
                 self.update_skipped = d.update_skipped;
                 self.gpu_mode = d.gpu_mode;
-                self.gpu_name = d.gpu_name;
             }
         }
     }

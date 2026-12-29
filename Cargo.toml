@@ -4,7 +4,7 @@ version = "0.12.0"
 edition = "2021"
 description = "A fast, modern (Material Design) clone of the Windows File Explorer, written in Rust"
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.100"
 
 [[bin]]
 name = "FileExplorerNext"
@@ -13,15 +13,11 @@ path = "src/main.rs"
 [build-dependencies]
 winresource = "0.1"
 
-[features]
-default = ["wgpu"]
-wgpu = ["eframe/wgpu"]
-glow = ["eframe/glow"]
-
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "x11"] }
-egui = "0.37"
-egui_material_icons = { version = "0.9", features = ["filled", "outline"] }
+gpui-kit = { version = "1.2", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+futures-channel = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false }
+smallvec = "1"
 rusqlite = { version = "0.43", features = ["bundled", "blob"] }
 image = { version = "0.25", default-features = false, features = ["png", "gif", "bmp", "ico", "tiff", "webp", "qoi", "tga", "pnm", "hdr", "dds", "exr"] }
 jpeg-decoder = { version = "0.3", default-features = false }
@@ -30,12 +26,12 @@ parking_lot = "0.12"
 rayon = "1.10"
 memchr = "2.7"
 dirs = "6"
+raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 notify = "8"
 trash = "5"
-arboard = { version = "3.7", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz", "zstd", "aes-crypto"] }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["util", "compress", "aes256"] }
 tar = "0.4"
@@ -46,7 +42,6 @@ sha2 = "0.10"
 hayro = "0.9"
 
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -79,13 +74,13 @@ open = "5"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+arboard = { version = "3.7", default-features = false }
 objc2 = "0.6"
 block2 = "0.6"
-dispatch2 = { version = "0.3", default-features = false, features = ["std", "alloc", "block2"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDate", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObject", "NSString", "NSThread", "NSURL", "NSUserDefaults", "NSValue", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDate", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObject", "NSString", "NSThread", "NSURL", "NSUserDefaults", "NSValue"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGGeometry"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSResponder", "NSRunningApplication", "NSWorkspace", "NSWindow", "NSView", "NSEvent", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSImage", "NSGraphics", "NSGraphicsContext"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSResponder", "NSWorkspace", "NSImage"] }
 objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "QLThumbnailGenerator", "QLThumbnailGenerationRequest", "QLThumbnailRepresentation", "QLThumbnailErrors"] }
 
 [profile.release]
@@ -104,6 +99,8 @@ incremental = true
 
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 2
+debug = false

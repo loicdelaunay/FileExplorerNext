@@ -211,12 +211,6 @@ pub fn start_native_drag(_paths: &[PathBuf]) -> bool {
     false
 }
 
-pub fn hide_main_window() -> bool {
-    false
-}
-
-pub fn show_main_window() {}
-
 fn autostart_file() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("autostart").join("file-explorer-next.desktop"))
 }
@@ -265,3 +259,8 @@ pub fn trash_item_files(item: &trash::TrashItem) -> Option<(PathBuf, PathBuf)> {
     Some((data, info))
 }
 
+
+/// Folders opened as one item only exist on macOS.
+pub fn is_package(_path: &Path) -> bool {
+    false
+}

@@ -13,7 +13,7 @@ use crate::settings::{Settings, ThemePref};
 use crate::tab::{Rename, Tab};
 use crate::ui::theme::{self, Palette};
 use crate::util;
-use egui::{Key, KeyboardShortcut, Modifiers, TextureHandle};
+use gpui_kit::{AnyWindowHandle, Context, FocusHandle, KeyDownEvent, Pixels, Point, RenderImage, Size, Window};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -51,7 +51,7 @@ impl Dirty {
 pub struct PreviewState {
     pub path: Option<PathBuf>,
     pub req: u64,
-    pub tex: Option<TextureHandle>,
+    pub tex: Option<Arc<RenderImage>>,
     pub text: Option<String>,
     pub dims: Option<(u32, u32)>,
     pub loading: bool,
@@ -68,9 +68,10 @@ pub struct PreviewState {
     /// When the needed resolution last changed (renders are debounced).
     pub res_changed: Option<Instant>,
     /// Zoomed page: scroll offset, page rect and scroll to apply.
-    pub offset: egui::Vec2,
-    pub page_rect: Option<egui::Rect>,
-    pub pan_to: Option<egui::Vec2>,
+    pub offset: Point<Pixels>,
+    /// Size at which the page is drawn (points).
+    pub page_size: Option<Size<Pixels>>,
+    pub pan_to: Option<Point<Pixels>>,
 }
 
 #[derive(Default)]
@@ -103,7 +104,7 @@ pub enum Dialog {
     Options,
     Shortcuts,
     EditFavorite(usize),
-    /// Create an archive (state in `App::compress_ui`).
+    /// Create an archive (state in `Shell::compress_ui`).
     Compress,
     /// A copy was cancelled: delete the items already copied?
     CancelledCopy(Vec<PathBuf>),
@@ -139,7 +140,8 @@ pub struct PinDrag {
     pub name: String,
 }
 
-/// Actions requested by the UI, executed after the frame's widgets.
+/// Actions requested by the UI (see `Shell::run`).
+#[derive(Clone)]
 pub enum Cmd {
     Navigate(Location),
     NavigateNoHistory(Location),
@@ -233,7 +235,9 @@ pub enum Cmd {
     Toast(String),
 }
 
-pub struct App {
+/// The application: state, and root view of the window. It outlives the
+/// window, which is closed when the app stays in the background.
+pub struct Shell {
     pub s: Settings,
     pub pal: Palette,
     pub tabs: Vec<Tab>,
@@ -263,17 +267,33 @@ pub struct App {
     pub thumb_count: i64,
     pub started: Instant,
     pub first_frame_done: bool,
-    pub drop_hover_target: Option<PathBuf>,
     pub palette: Option<crate::ui::palette::PaletteState>,
     /// Settings as they were when the Options dialog opened ("Revert").
     pub options_snapshot: Option<Settings>,
     pub options_tab: crate::settings::OptCat,
     restarting: bool,
     pub compress_ui: Option<crate::ui::compressdlg::CompressUi>,
-    /// Fonts must be reinstalled (text rendering option changed).
-    pub fonts_dirty: bool,
-    /// Window hidden: the app keeps running in the background.
+    /// No window: the app keeps running in the background.
     pub hidden: bool,
+    pub window: Option<AnyWindowHandle>,
+    /// Focus of the file view (keyboard shortcuts); text fields have theirs.
+    pub focus: FocusHandle,
+    /// Open menu (context menu, drop-down).
+    pub menu: Option<crate::ui::menu::MenuState>,
+    next_wake: Option<Instant>,
+    system_dark: bool,
+    // State of each part of the interface (scroll, text fields, sizes).
+    pub ui_root: crate::ui::RootUi,
+    pub ui_title: crate::ui::titlebar::TitleUi,
+    pub ui_toolbar: crate::ui::toolbar::ToolbarUi,
+    pub ui_nav: crate::ui::navpane::NavUi,
+    pub ui_content: crate::ui::content::ContentUi,
+    pub ui_find: crate::ui::findbar::FindUi,
+    pub ui_search: crate::ui::searchpanel::SearchUi,
+    pub ui_pages: crate::ui::pages::PagesUi,
+    pub ui_side: crate::ui::sidepane::SideUi,
+    pub ui_dialogs: crate::ui::dialogs::DialogsUi,
+    pub ui_options: crate::ui::options::OptionsUi,
     /// Really exit on close (Quit, update restart).
     pub quitting: bool,
 }
@@ -285,17 +305,12 @@ fn next_req() -> u64 {
 
 static NEXT_PROPS: AtomicU64 = AtomicU64::new(1);
 
-impl App {
-    pub fn new(ctx: &egui::Context, start: Option<PathBuf>, hidden: bool) -> App {
-        crate::events::set_context(ctx.clone());
-        ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let s = Settings::load();
+impl Shell {
+    pub fn new(s: Settings, start: Option<PathBuf>, cx: &mut Context<Shell>) -> Shell {
         crate::model::set_display_flags(s.show_drive_letters, s.show_protected_os, s.folders_first);
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
         crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
-        crate::ui::textrender::set_current(crate::ui::textrender::resolve(s.text_rendering));
-        crate::ui::fonts::install(ctx);
         crate::thumbs::init();
         crate::fs::drives::refresh_async();
         crate::index::set_max_bytes((s.index_max_mb as usize).saturating_mul(1 << 20));
@@ -306,7 +321,7 @@ impl App {
             _ => crate::fs::known::known_folders().iter().map(|k| k.path.clone()).collect(),
         };
 
-        let mut app = App {
+        let mut app = Shell {
             pal: theme::palette([0x0B, 0x57, 0xD0], false),
             s,
             tabs: Vec::new(),
@@ -334,17 +349,31 @@ impl App {
             thumb_count: 0,
             started: Instant::now(),
             first_frame_done: false,
-            drop_hover_target: None,
             palette: None,
             options_snapshot: None,
             options_tab: crate::settings::OptCat::General,
             restarting: false,
             compress_ui: None,
-            fonts_dirty: false,
-            hidden,
+            hidden: true,
+            window: None,
+            focus: cx.focus_handle(),
+            menu: None,
+            next_wake: None,
+            system_dark: false,
+            ui_root: Default::default(),
+            ui_title: Default::default(),
+            ui_toolbar: Default::default(),
+            ui_nav: Default::default(),
+            ui_content: Default::default(),
+            ui_find: Default::default(),
+            ui_search: Default::default(),
+            ui_pages: Default::default(),
+            ui_side: Default::default(),
+            ui_dialogs: Default::default(),
+            ui_options: Default::default(),
             quitting: false,
         };
-        app.apply_theme(ctx);
+        app.apply_theme(cx);
 
         // Initial tabs: command line path, else restored session, else Home.
         let mut locs: Vec<Location> = Vec::new();
@@ -441,22 +470,127 @@ impl App {
             .collect()
     }
 
-    /// Hides the window; the process stays resident (instant reopening).
-    pub fn hide_window(&mut self, ctx: &egui::Context) {
+    // -----------------------------------------------------------------------
+    // Window
+
+    /// Runs `f` with the window, if there is one, once the current update is
+    /// over.
+    pub fn with_window(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static) {
+        let Some(handle) = self.window else { return };
+        let me = cx.entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| me.update(cx, |app, cx| f(app, window, cx)));
+        });
+    }
+
+    /// The window is asked to close (button, Alt+F4, last tab). Returns
+    /// whether it does: an unsaved text is asked about first. The process
+    /// stays in the background (instant reopening) or ends.
+    pub fn closing(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save_settings();
+        let background = self.s.keep_running && !self.quitting && crate::instance::is_server();
+        if !background && self.editor.as_ref().is_some_and(|d| d.dirty()) {
+            // Text edited in the preview pane: ask before quitting.
+            if let Some(doc) = self.editor.take() {
+                self.dialog = Some(Dialog::UnsavedEdit { doc: Box::new(doc), quit: true });
+            }
+            self.quitting = false;
+            cx.notify();
+            return false;
+        }
+        self.window = None;
         self.hidden = true;
         self.palette = None;
-        if !crate::platform::hide_main_window() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.menu = None;
+        crate::platform::set_main_window(0);
+        if !background {
+            self.shutdown();
+            cx.defer(|cx| cx.quit());
+        }
+        db::flush();
+        true
+    }
+
+    /// Last things to do before the process ends.
+    pub fn shutdown(&mut self) {
+        crate::instance::stop();
+        self.save_settings();
+        ops::release_jobs_on_exit();
+        db::flush();
+    }
+
+    pub fn close_window(&mut self, cx: &mut Context<Self>) {
+        if self.window.is_none() {
+            self.closing(cx);
+            return;
+        }
+        self.with_window(cx, |app, window, cx| {
+            if app.closing(cx) {
+                window.remove_window();
+            }
+        });
+    }
+
+    /// Wakes the interface in `d`, if nothing does before.
+    pub fn wake_after(&mut self, d: Duration, cx: &mut Context<Self>) {
+        let at = Instant::now() + d;
+        if self.next_wake.is_some_and(|w| w <= at && w > Instant::now()) {
+            return;
+        }
+        self.next_wake = Some(at);
+        let timer = cx.background_executor().timer(d);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |app, _| {
+                if app.next_wake == Some(at) {
+                    app.next_wake = None;
+                    crate::events::request_repaint();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Handles what happened since the last time, then draws again.
+    pub fn tick(&mut self, cx: &mut Context<Self>) {
+        self.process_events(cx);
+        self.flush(cx);
+        for img in crate::thumbs::take_dropped() {
+            cx.drop_image(img, None);
+        }
+        cx.notify();
+    }
+
+    /// Executes a command and draws the result: what clicks do.
+    pub fn run(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
+        self.cmds.push(cmd);
+        self.flush(cx);
+        // Sorting, preview...: see `tick`.
+        crate::events::request_repaint();
+        cx.notify();
+    }
+
+    /// Executes the commands queued in `cmds`.
+    pub fn flush(&mut self, cx: &mut Context<Self>) {
+        while !self.cmds.is_empty() {
+            for c in std::mem::take(&mut self.cmds) {
+                self.exec(c, cx);
+            }
         }
     }
 
     /// Another launch handed over its command line: show the window (warm)
     /// and open what was asked, like a new Explorer window.
-    fn activate(&mut self, ctx: &egui::Context, args: Vec<String>) {
+    pub fn activate(&mut self, cx: &mut Context<Self>, args: Vec<String>) {
         let was_hidden = std::mem::replace(&mut self.hidden, false);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if self.window.is_some() {
+            crate::platform::show_main_window();
+            cx.activate(true);
+            self.with_window(cx, |_, window, _| window.activate_window());
+        } else {
+            let me = cx.entity();
+            cx.defer(move |cx| crate::open_main_window(me, cx));
+        }
         let os: Vec<std::ffi::OsString> = std::iter::once("app".to_string()).chain(args).map(Into::into).collect();
         let mut target: Option<(Location, Option<PathBuf>)> = None;
         if let Some(p) = crate::start_arg(&os) {
@@ -491,7 +625,7 @@ impl App {
             }
             None => {}
         }
-        ctx.request_repaint();
+        cx.notify();
     }
 
     /// "Open File Explorer to": Home or This PC.
@@ -504,6 +638,8 @@ impl App {
 
     pub fn mark_settings_dirty(&mut self) {
         self.settings_dirty = Some(Instant::now());
+        // They are written a moment later (see `process_events`).
+        crate::events::request_repaint();
     }
 
     /// Applies the side effects of a settings change made in the Options
@@ -517,8 +653,6 @@ impl App {
             self.force_theme_refresh();
         }
         if s.text_rendering != old.text_rendering {
-            crate::ui::textrender::set_current(crate::ui::textrender::resolve(s.text_rendering));
-            self.fonts_dirty = true;
             self.force_theme_refresh();
         }
         if s.lang != old.lang {
@@ -551,32 +685,26 @@ impl App {
     // -----------------------------------------------------------------------
     // Theme
 
-    pub fn is_dark(&self, ctx: &egui::Context) -> bool {
+    pub fn is_dark(&self) -> bool {
         match self.s.theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
-            ThemePref::System => ctx
-                .system_theme()
-                .map(|t| t == egui::Theme::Dark)
-                .unwrap_or(false),
+            ThemePref::System => self.system_dark,
         }
     }
 
-    pub fn apply_theme(&mut self, ctx: &egui::Context) {
-        if std::mem::take(&mut self.fonts_dirty) {
-            crate::ui::fonts::reinstall(ctx);
-        }
-        let dark = self.is_dark(ctx);
+    /// Recomputes the colors when the options or the system changed.
+    pub fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        use gpui_kit::WindowAppearance as A;
+        self.system_dark = matches!(cx.window_appearance(), A::Dark | A::VibrantDark);
+        let dark = self.is_dark();
         let seed = theme::seed_color(self.s.accent);
         if self.theme_key == Some((dark, seed)) {
             return;
         }
         self.theme_key = Some((dark, seed));
         self.pal = theme::palette(seed, dark);
-        theme::apply(ctx, &self.pal);
-        ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
-        theme::apply(ctx, &self.pal);
-        crate::ui::textrender::apply_style(ctx);
+        theme::apply(&self.pal, self.s.ui_scale, self.s.text_rendering, cx);
     }
 
     pub fn force_theme_refresh(&mut self) {
@@ -598,9 +726,9 @@ impl App {
         ti
     }
 
-    pub fn close_tab(&mut self, ti: usize, ctx: &egui::Context) {
+    pub fn close_tab(&mut self, ti: usize, cx: &mut Context<Self>) {
         if self.tabs.len() <= 1 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.close_window(cx);
             return;
         }
         self.tabs[ti].cancel.store(true, Ordering::Relaxed);
@@ -902,6 +1030,8 @@ impl App {
             };
             let folder_loc = if let Some((archive, inner)) = &target {
                 e.is_dir.then(|| Location::Archive { archive: archive.clone(), inner: inner.clone() })
+            } else if e.is_dir && crate::platform::is_package(&e.path) {
+                None
             } else if e.is_dir {
                 Some(Location::Folder(e.path.clone()))
             } else if crate::archive::is_archive(&e.path) {
@@ -990,6 +1120,7 @@ impl App {
     // Preview pane
 
     pub fn preview_reset(&mut self) {
+        crate::thumbs::drop_later(self.preview.tex.take());
         self.preview = PreviewState::default();
     }
 
@@ -1004,7 +1135,7 @@ impl App {
             return;
         }
         self.leave_editor(path.as_deref());
-        self.preview = PreviewState::default();
+        self.preview_reset();
         if let Some(e) = sel.filter(|e| !e.is_dir && (self.s.preview_handlers || self.s.details_pane)) {
             self.preview.path = Some(e.path.clone());
             self.preview.loading = true;
@@ -1045,14 +1176,13 @@ impl App {
     // Events from workers
 
     /// Reacts to the updater: shows a found update, restarts once installed.
-    fn poll_updater(&mut self, ctx: &egui::Context) {
+    fn poll_updater(&mut self, cx: &mut Context<Self>) {
         use crate::updater::State;
         match crate::updater::state() {
             State::Available { release, manual: false }
                 if self.dialog.is_none() && release.version != self.s.update_skipped =>
             {
                 self.dialog = Some(Dialog::Update);
-                ctx.request_repaint(); // a new modal needs a second frame to lay out
             }
             State::Ready { exe, .. } if !self.restarting => {
                 self.restarting = true;
@@ -1061,7 +1191,7 @@ impl App {
                 crate::fs::ops::release_jobs_on_exit();
                 db::flush();
                 match crate::updater::restart(&exe) {
-                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Ok(()) => self.close_window(cx),
                     Err(e) => self.dialog = Some(Dialog::Error { title: t("Update").to_string(), message: e }),
                 }
             }
@@ -1069,8 +1199,8 @@ impl App {
         }
     }
 
-    pub fn process_events(&mut self, ctx: &egui::Context) {
-        self.poll_updater(ctx);
+    fn process_events(&mut self, cx: &mut Context<Self>) {
+        self.poll_updater(cx);
         let events = crate::events::drain(2000);
         let mut changed: HashSet<PathBuf> = HashSet::new();
         for ev in events {
@@ -1164,7 +1294,7 @@ impl App {
                         apply_select_after_load(t);
                     }
                 }
-                AppEvent::Activate(args) => self.activate(ctx, args),
+                AppEvent::Activate(args) => self.activate(cx, args),
                 AppEvent::Quit => self.cmds.push(Cmd::Quit),
                 AppEvent::CopyCancelled(made) => {
                     if self.dialog.is_none() {
@@ -1257,15 +1387,8 @@ impl App {
                         match r.data {
                             crate::preview::PreviewData::Image { w, h, rgba, orig, page } => {
                                 self.preview.page = page;
-                                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                                self.preview.tex = Some(ctx.load_texture(
-                                    "preview",
-                                    img,
-                                    egui::TextureOptions {
-                                        mipmap_mode: Some(egui::TextureFilter::Linear),
-                                        ..egui::TextureOptions::LINEAR
-                                    },
-                                ));
+                                crate::thumbs::drop_later(self.preview.tex.take());
+                                self.preview.tex = image::RgbaImage::from_raw(w, h, rgba).map(crate::thumbs::to_render_image);
                                 self.preview.dims = orig.or(Some((w, h)));
                             }
                             crate::preview::PreviewData::Text(s) => self.preview.text = Some(s),
@@ -1279,7 +1402,6 @@ impl App {
                 AppEvent::Toast(s) => self.toast(s),
                 AppEvent::ExplorerPins(res) => self.import_explorer_pins(res),
                 AppEvent::Quick { req, entries } => crate::ui::palette::on_results(self, req, entries),
-                AppEvent::Fonts(list) => crate::ui::fonts::add_fallbacks(ctx, list),
             }
         }
 
@@ -1310,12 +1432,13 @@ impl App {
             }
         }
         if !self.dirty_dirs.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(120));
+            self.wake_after(Duration::from_millis(120), cx);
         }
 
         // Re-sort while streaming (throttled), immediately when idle.
         let show_hidden = self.s.show_hidden;
         let mut changed_active = false;
+        let mut later = None;
         for (ti, t) in self.tabs.iter_mut().enumerate() {
             if t.view_dirty {
                 let throttle = if t.loading && t.view.len() > 2000 {
@@ -1329,9 +1452,12 @@ impl App {
                         changed_active = true;
                     }
                 } else {
-                    ctx.request_repaint_after(throttle);
+                    later = Some(throttle);
                 }
             }
+        }
+        if let Some(d) = later {
+            self.wake_after(d, cx);
         }
         if changed_active {
             self.update_preview();
@@ -1343,16 +1469,16 @@ impl App {
             if at.elapsed() > Duration::from_millis(220) {
                 let q = t.search_text.clone();
                 self.tabs[self.active].search_changed = None;
-                self.exec(Cmd::Search(q), ctx);
+                self.exec(Cmd::Search(q), cx);
             } else {
-                ctx.request_repaint_after(Duration::from_millis(60));
+                self.wake_after(Duration::from_millis(60), cx);
             }
         }
 
         // Toasts expiry.
         self.toasts.retain(|(_, at)| at.elapsed() < Duration::from_secs(4));
         if !self.toasts.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            self.wake_after(Duration::from_millis(250), cx);
         }
 
         // Settings autosave.
@@ -1360,7 +1486,7 @@ impl App {
             if at.elapsed() > Duration::from_secs(1) {
                 self.save_settings();
             } else {
-                ctx.request_repaint_after(Duration::from_millis(500));
+                self.wake_after(Duration::from_millis(500), cx);
             }
         }
 
@@ -1372,10 +1498,10 @@ impl App {
 
         // Keep running ops visible.
         if ops::active().iter().any(|o| !o.lock().finished) {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            self.wake_after(Duration::from_millis(100), cx);
         }
         if crate::index::status().crawling.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(500));
+            self.wake_after(Duration::from_millis(500), cx);
         }
     }
 
@@ -1393,14 +1519,7 @@ impl App {
     // -----------------------------------------------------------------------
     // Commands
 
-    pub fn run_cmds(&mut self, ctx: &egui::Context) {
-        let cmds = std::mem::take(&mut self.cmds);
-        for c in cmds {
-            self.exec(c, ctx);
-        }
-    }
-
-    pub fn exec(&mut self, cmd: Cmd, ctx: &egui::Context) {
+    pub fn exec(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
         let ti = self.active;
         match cmd {
             Cmd::Navigate(loc) => self.navigate(ti, loc, true),
@@ -1420,7 +1539,7 @@ impl App {
                 self.open_tab(loc, true);
                 self.preview_reset();
             }
-            Cmd::CloseTab(i) => self.close_tab(i, ctx),
+            Cmd::CloseTab(i) => self.close_tab(i, cx),
             Cmd::CloseOtherTabs(i) => {
                 let keep = self.tabs.remove(i);
                 for t in &self.tabs {
@@ -1518,7 +1637,7 @@ impl App {
                         .map(|p| format!("\"{}\"", p.display()))
                         .collect::<Vec<_>>()
                         .join("\r\n");
-                    ctx.copy_text(text);
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
                     self.toast(t("Path copied to clipboard"));
                 }
             }
@@ -1539,7 +1658,7 @@ impl App {
                 if permanent || self.s.confirm_delete {
                     self.dialog = Some(Dialog::ConfirmDelete { paths, permanent });
                 } else {
-                    self.exec(Cmd::DoDelete { paths, permanent }, ctx);
+                    self.exec(Cmd::DoDelete { paths, permanent }, cx);
                 }
             }
             Cmd::DoDelete { paths, permanent } => {
@@ -1812,7 +1931,7 @@ impl App {
             }
             Cmd::Quit => {
                 self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.close_window(cx);
             }
             Cmd::Restart => {
                 if !self.restarting {
@@ -1823,7 +1942,7 @@ impl App {
                     db::flush();
                     let res = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| crate::updater::restart(&exe));
                     match res {
-                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Ok(()) => self.close_window(cx),
                         Err(e) => {
                             self.restarting = false;
                             self.quitting = false;
@@ -1918,7 +2037,7 @@ impl App {
                         }
                     });
                 } else {
-                    self.exec(Cmd::PurgeSelected, ctx);
+                    self.exec(Cmd::PurgeSelected, cx);
                 }
             }
             Cmd::Drop { paths, dest, copy } => {
@@ -2164,98 +2283,89 @@ impl App {
     // -----------------------------------------------------------------------
     // Keyboard
 
-    pub fn handle_keys(&mut self, ctx: &egui::Context) {
-        let text_focus = ctx.egui_wants_keyboard_input();
-        let modal = self.dialog.is_some() || self.conflict.is_some();
-        let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
-        // Exact modifier matching (egui's consume_shortcut ignores extra Shift/Alt,
-        // which would make Ctrl+Shift+N trigger Ctrl+N).
-        let consume = |s: KeyboardShortcut| {
-            ctx.input_mut(|i| {
-                let mut hit = false;
-                i.events.retain(|e| {
-                    let is = matches!(e, egui::Event::Key { key, modifiers, pressed: true, .. }
-                        if *key == s.logical_key
-                            && modifiers.alt == s.modifiers.alt
-                            && modifiers.shift == s.modifiers.shift
-                            && modifiers.command == s.modifiers.command);
-                    hit |= is;
-                    !is
-                });
-                hit
-            })
-        };
-        let none = Modifiers::NONE;
-        let ctrl = Modifiers::COMMAND;
-        let shift = Modifiers::SHIFT;
-        let alt = Modifiers::ALT;
-        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    /// A key pressed anywhere in the window and not used by a text field.
+    pub fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let m = ks.modifiers;
+        let mac = cfg!(target_os = "macos");
+        let ctrl = if mac { m.platform } else { m.control };
+        // Control on a Mac, the Windows key elsewhere: only for the system.
+        let other = if mac { m.control } else { m.platform };
+        let (alt, shift) = (m.alt, m.shift);
+        let key = ks.key.as_str();
+        // Exact modifiers: Ctrl+Shift+N is not Ctrl+N.
+        let hit = |c: bool, a: bool, s: bool, k: &str| c == ctrl && a == alt && s == shift && !other && k == key;
+        let text_focus = !self.focus.is_focused(window) && window.focused(cx).is_some();
 
-        if modal {
+        if crate::ui::menu::on_key(self, ev, window, cx) || crate::ui::dialogs::on_key(self, ev, window, cx) {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
+        if self.dialog.is_some() || self.conflict.is_some() {
+            return;
+        }
+        let mut cmds: Vec<Cmd> = Vec::new();
+        let mut used = true;
         // Ctrl+K (also Ctrl+P / Ctrl+E): quick search palette, VS Code style.
-        if consume(sc(ctrl, Key::K)) || consume(sc(ctrl, Key::P)) || consume(sc(ctrl, Key::E)) {
+        if hit(true, false, false, "k") || hit(true, false, false, "p") || hit(true, false, false, "e") {
             if self.palette.is_some() {
                 self.palette = None;
+                self.focus.focus(window, cx);
             } else {
                 crate::ui::palette::open(self, "");
             }
-            return;
-        }
-        if consume(sc(ctrl_shift, Key::P)) {
+        } else if hit(true, false, true, "p") {
             crate::ui::palette::open(self, ">");
+        } else if self.palette.is_some() {
+            used = crate::ui::palette::on_key(self, ev, window, cx);
+        } else {
+            used = false;
+        }
+        if used || self.palette.is_some() {
+            if used {
+                cx.stop_propagation();
+                self.flush(cx);
+                cx.notify();
+            }
             return;
-        }
-        if self.palette.is_some() {
-            return;
-        }
-        // Mouse back/forward buttons.
-        let (b1, b2) = ctx.input(|i| {
-            (
-                i.pointer.button_pressed(egui::PointerButton::Extra1),
-                i.pointer.button_pressed(egui::PointerButton::Extra2),
-            )
-        });
-        if b1 {
-            self.cmds.push(Cmd::Back);
-        }
-        if b2 {
-            self.cmds.push(Cmd::Forward);
         }
 
         // Shortcuts that work everywhere (even with a text field focused).
-        if consume(sc(ctrl, Key::T)) {
-            self.cmds.push(Cmd::NewTab(None));
-        }
-        if consume(sc(ctrl, Key::W)) || consume(sc(ctrl, Key::F4)) {
-            self.cmds.push(Cmd::CloseTab(self.active));
-        }
-        if consume(sc(ctrl, Key::N)) {
-            self.cmds.push(Cmd::NewWindow(self.tab().loc.path().map(Path::to_path_buf)));
-        }
-        if consume(sc(ctrl_shift, Key::N)) {
-            self.cmds.push(Cmd::NewFolder);
-        }
-        if consume(sc(ctrl, Key::Tab)) && !self.tabs.is_empty() {
-            self.cmds.push(Cmd::SelectTab((self.active + 1) % self.tabs.len()));
-        }
-        if consume(sc(ctrl_shift, Key::Tab)) && !self.tabs.is_empty() {
-            self.cmds.push(Cmd::SelectTab((self.active + self.tabs.len() - 1) % self.tabs.len()));
-        }
-        if consume(sc(alt, Key::ArrowLeft)) {
-            self.cmds.push(Cmd::Back);
-        }
-        if consume(sc(alt, Key::ArrowRight)) {
-            self.cmds.push(Cmd::Forward);
-        }
-        if consume(sc(alt, Key::ArrowUp)) {
-            self.cmds.push(Cmd::Up);
-        }
-        if consume(sc(none, Key::F5)) || consume(sc(ctrl, Key::R)) {
-            self.cmds.push(Cmd::Refresh);
-        }
-        if consume(sc(ctrl, Key::L)) || consume(sc(alt, Key::D)) || consume(sc(none, Key::F4)) {
+        used = true;
+        let n_tabs = self.tabs.len();
+        // Digits: by position too, Shift changes the character.
+        let digit = match key {
+            "1" | "!" => 1,
+            "2" | "@" => 2,
+            "3" | "#" => 3,
+            "4" | "$" => 4,
+            "5" | "%" => 5,
+            "6" | "^" => 6,
+            "7" | "&" => 7,
+            "8" | "*" => 8,
+            _ => 0usize,
+        };
+        if hit(true, false, false, "t") {
+            cmds.push(Cmd::NewTab(None));
+        } else if hit(true, false, false, "w") || hit(true, false, false, "f4") {
+            cmds.push(Cmd::CloseTab(self.active));
+        } else if hit(true, false, false, "n") {
+            cmds.push(Cmd::NewWindow(self.tab().loc.path().map(Path::to_path_buf)));
+        } else if hit(true, false, true, "n") {
+            cmds.push(Cmd::NewFolder);
+        } else if key == "tab" && m.control && !alt && !m.platform {
+            let next = if shift { self.active + n_tabs - 1 } else { self.active + 1 };
+            cmds.push(Cmd::SelectTab(next % n_tabs));
+        } else if hit(false, true, false, "left") || (mac && hit(true, false, false, "[")) {
+            cmds.push(Cmd::Back);
+        } else if hit(false, true, false, "right") || (mac && hit(true, false, false, "]")) {
+            cmds.push(Cmd::Forward);
+        } else if hit(false, true, false, "up") || (mac && !text_focus && hit(true, false, false, "up")) {
+            cmds.push(Cmd::Up);
+        } else if hit(false, false, false, "f5") || hit(true, false, false, "r") {
+            cmds.push(Cmd::Refresh);
+        } else if hit(true, false, false, "l") || hit(false, true, false, "d") || hit(false, false, false, "f4") {
             let t = self.tab_mut();
             t.address_edit = Some(
                 t.loc
@@ -2264,176 +2374,152 @@ impl App {
                     .unwrap_or_else(|| t.loc.title()),
             );
             t.address_focus_pending = true;
+        } else if hit(true, false, false, "f") || hit(false, false, false, "f3") {
+            cmds.push(Cmd::Find);
+        } else if hit(false, true, false, "p") {
+            cmds.push(Cmd::TogglePreview);
+        } else if hit(false, true, true, "p") {
+            cmds.push(Cmd::ToggleDetails);
+        } else if digit > 0 && ctrl && !alt && !other && shift != mac {
+            // Ctrl+Shift+1…8; Cmd+1…8 on a Mac (Cmd+Shift+3 is a screenshot).
+            cmds.push(Cmd::SetView(ViewMode::ALL[digit - 1]));
+        } else if hit(false, true, false, "enter") || (mac && hit(true, false, false, "i")) {
+            cmds.push(Cmd::Properties(self.tab().selected_paths()));
+        } else if hit(true, false, true, "c") {
+            cmds.push(Cmd::CopyPath);
+        } else if mac && hit(true, false, false, ",") {
+            cmds.push(Cmd::Options);
+        } else {
+            used = false;
         }
-        if consume(sc(ctrl, Key::F)) || consume(sc(none, Key::F3)) {
-            self.cmds.push(Cmd::Find);
+        if !used && !text_focus {
+            used = self.on_view_key(ev, &hit, &mut cmds);
         }
-        if consume(sc(alt, Key::P)) {
-            self.cmds.push(Cmd::TogglePreview);
+        if used {
+            cx.stop_propagation();
+            self.cmds.append(&mut cmds);
+            self.flush(cx);
+            // What the view shows may have changed (type-ahead, filter).
+            crate::events::request_repaint();
+            cx.notify();
         }
-        if consume(sc(Modifiers::ALT | Modifiers::SHIFT, Key::P)) {
-            self.cmds.push(Cmd::ToggleDetails);
-        }
-        for (k, n) in [
-            (Key::Num1, 0),
-            (Key::Num2, 1),
-            (Key::Num3, 2),
-            (Key::Num4, 3),
-            (Key::Num5, 4),
-            (Key::Num6, 5),
-            (Key::Num7, 6),
-            (Key::Num8, 7),
-        ] {
-            if consume(sc(ctrl_shift, k)) {
-                self.cmds.push(Cmd::SetView(ViewMode::ALL[n]));
-            }
-        }
-        if consume(sc(alt, Key::Enter)) {
-            self.cmds.push(Cmd::Properties(self.tab().selected_paths()));
-        }
-        if consume(sc(ctrl_shift, Key::C)) {
-            self.cmds.push(Cmd::CopyPath);
-        }
+    }
 
-        if text_focus {
-            return;
-        }
-        // Shortcuts acting on the file view.
+    /// Keys acting on the file view. Returns whether the key was used.
+    fn on_view_key(&mut self, ev: &KeyDownEvent, hit: &dyn Fn(bool, bool, bool, &str) -> bool, cmds: &mut Vec<Cmd>) -> bool {
+        let mac = cfg!(target_os = "macos");
         let browsing = !matches!(self.tab().loc, Location::Home | Location::ThisPc);
-        if consume(sc(none, Key::Backspace)) {
-            self.cmds.push(Cmd::Back);
+        if hit(false, false, false, "backspace") {
+            cmds.push(Cmd::Back);
+            return true;
         }
         if !browsing {
-            return;
+            return false;
         }
-        if consume(sc(ctrl, Key::A)) {
-            self.cmds.push(Cmd::SelectAll);
-        }
-        if consume(sc(ctrl, Key::C)) {
-            self.cmds.push(Cmd::Copy);
-        }
-        if consume(sc(ctrl, Key::X)) {
-            self.cmds.push(Cmd::Cut);
-        }
-        if consume(sc(ctrl, Key::V)) {
-            self.cmds.push(Cmd::Paste);
-        }
-        if consume(sc(ctrl, Key::Z)) {
-            self.cmds.push(Cmd::Undo);
-        }
-        if consume(sc(shift, Key::Delete)) {
-            self.cmds.push(Cmd::Delete { permanent: true });
-        }
-        if consume(sc(none, Key::Delete)) || consume(sc(ctrl, Key::D)) {
-            self.cmds.push(Cmd::Delete { permanent: false });
-        }
-        if consume(sc(shift, Key::F10)) && crate::platform::has_native_context_menu() {
-            self.cmds.push(Cmd::NativeMenu(self.tab().selected_paths()));
-        }
-        if consume(sc(none, Key::F2)) {
-            self.cmds.push(Cmd::Rename);
-        }
-        if consume(sc(none, Key::Escape)) {
-            self.tab_mut().clear_selection();
-        }
-        if consume(sc(none, Key::Enter)) {
-            self.cmds.push(Cmd::OpenSelected { new_tab: false });
-        }
-        if consume(sc(ctrl, Key::Enter)) {
-            self.cmds.push(Cmd::OpenSelected { new_tab: true });
-        }
+        let cmd = if hit(true, false, false, "a") {
+            Cmd::SelectAll
+        } else if hit(true, false, false, "c") {
+            Cmd::Copy
+        } else if hit(true, false, false, "x") {
+            Cmd::Cut
+        } else if hit(true, false, false, "v") {
+            Cmd::Paste
+        } else if hit(true, false, false, "z") {
+            Cmd::Undo
+        } else if hit(false, false, true, "delete") || (mac && hit(true, true, false, "backspace")) {
+            Cmd::Delete { permanent: true }
+        } else if hit(false, false, false, "delete") || hit(true, false, false, "d") || (mac && hit(true, false, false, "backspace")) {
+            Cmd::Delete { permanent: false }
+        } else if hit(false, false, true, "f10") && crate::platform::has_native_context_menu() {
+            Cmd::NativeMenu(self.tab().selected_paths())
+        } else if hit(false, false, false, "f2") {
+            Cmd::Rename
+        } else if hit(false, false, false, "enter") || (mac && hit(true, false, false, "down")) {
+            Cmd::OpenSelected { new_tab: false }
+        } else if hit(true, false, false, "enter") {
+            Cmd::OpenSelected { new_tab: true }
+        } else if hit(false, false, false, "escape") {
+            Cmd::SelectNone
+        } else {
+            return self.on_move_key(ev);
+        };
+        cmds.push(cmd);
+        true
+    }
 
-        // Arrow navigation.
-        let mods = ctx.input(|i| i.modifiers);
-        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+    /// Arrows, page keys, Space, and typing a name.
+    fn on_move_key(&mut self, ev: &KeyDownEvent) -> bool {
+        let m = ev.keystroke.modifiers;
+        let ctrl = if cfg!(target_os = "macos") { m.platform } else { m.control };
+        let key = ev.keystroke.key.as_str();
+        let typing_selects = self.s.typing_selects;
         let t = &mut self.tabs[self.active];
         let n = t.view.len();
-        if n == 0 {
-            return;
-        }
-        let lay = t.layout;
-        let cols = lay.cols.max(1);
-        let page = lay.rows_per_page.max(1);
-        let cur = t.focus_pos();
-        let mut target: Option<usize> = None;
-        let (step_lr, step_ud) = if lay.column_major { (page, 1) } else { (1, cols) };
-        let grid = lay.column_major || cols > 1;
-        if pressed(Key::ArrowDown) {
-            target = Some(cur.map_or(0, |c| (c + step_ud).min(n - 1)));
-        }
-        if pressed(Key::ArrowUp) {
-            target = Some(cur.map_or(0, |c| c.saturating_sub(step_ud)));
-        }
-        if grid && pressed(Key::ArrowRight) {
-            target = Some(cur.map_or(0, |c| (c + step_lr).min(n - 1)));
-        }
-        if grid && pressed(Key::ArrowLeft) {
-            target = Some(cur.map_or(0, |c| c.saturating_sub(step_lr)));
-        }
-        if pressed(Key::Home) {
-            target = Some(0);
-        }
-        if pressed(Key::End) {
-            target = Some(n - 1);
-        }
-        if pressed(Key::PageDown) {
+        if n > 0 && !m.alt {
+            let lay = t.layout;
+            let cols = lay.cols.max(1);
+            let page = lay.rows_per_page.max(1);
+            let cur = t.focus_pos();
+            let (step_lr, step_ud) = if lay.column_major { (page, 1) } else { (1, cols) };
+            let grid = lay.column_major || cols > 1;
             let step = if lay.column_major { page } else { page * cols };
-            target = Some(cur.map_or(0, |c| (c + step).min(n - 1)));
-        }
-        if pressed(Key::PageUp) {
-            let step = if lay.column_major { page } else { page * cols };
-            target = Some(cur.map_or(0, |c| c.saturating_sub(step)));
-        }
-        if let Some(to) = target {
-            self.kb_focus_visible = true;
-            t.move_focus_to(to, mods.shift, mods.command);
-            t.rename = None;
-        }
-        if mods.command && pressed(Key::Space) {
-            if let Some(f) = t.focus {
-                t.toggle(f);
+            let target = match key {
+                "down" => Some(cur.map_or(0, |c| (c + step_ud).min(n - 1))),
+                "up" => Some(cur.map_or(0, |c| c.saturating_sub(step_ud))),
+                "right" if grid => Some(cur.map_or(0, |c| (c + step_lr).min(n - 1))),
+                "left" if grid => Some(cur.map_or(0, |c| c.saturating_sub(step_lr))),
+                "home" => Some(0),
+                "end" => Some(n - 1),
+                "pagedown" => Some(cur.map_or(0, |c| (c + step).min(n - 1))),
+                "pageup" => Some(cur.map_or(0, |c| c.saturating_sub(step))),
+                _ => None,
+            };
+            if let Some(to) = target {
+                self.kb_focus_visible = true;
+                t.move_focus_to(to, m.shift, ctrl);
+                t.rename = None;
+                self.update_preview();
+                return true;
             }
-        }
-        // Type-ahead.
-        let chord = ctx.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { modifiers, .. } if modifiers.alt || modifiers.command)
-            })
-        });
-        if !mods.command && !mods.alt && !chord {
-            let typed: Vec<char> = ctx.input(|i| {
-                i.events
-                    .iter()
-                    .filter_map(|e| match e {
-                        egui::Event::Text(s) => Some(s.chars().collect::<Vec<_>>()),
-                        _ => None,
-                    })
-                    .flatten()
-                    .collect()
-            });
-            let browsing = !matches!(t.loc, Location::Home | Location::ThisPc);
-            if !self.s.typing_selects && browsing {
-                // "Automatically type into the Search Box": typing filters the folder.
-                let text: String = typed.iter().filter(|c| !c.is_control()).collect();
-                if !text.trim().is_empty() || (!text.is_empty() && t.find.is_some()) {
-                    let mut f = t.find.take().unwrap_or_default();
-                    f.push_str(&text);
-                    t.find = Some(f);
-                    t.find_focus = true;
-                    t.find_caret_end = true;
-                    t.view_dirty = true;
-                    t.clear_selection();
-                    t.reset_scroll = true;
+            if ctrl && key == "space" {
+                if let Some(f) = t.focus {
+                    t.toggle(f);
                 }
-                return;
-            }
-            for ch in typed {
-                if !ch.is_control() && !(ch == ' ' && t.typeahead.is_empty()) {
-                    t.type_ahead(ch);
-                    self.kb_focus_visible = true;
-                }
+                self.update_preview();
+                return true;
             }
         }
+        // AltGr types characters (Ctrl+Alt on Windows).
+        let altgr = ev.prefer_character_input;
+        if ((ctrl || m.alt || m.control) && !altgr) || m.platform {
+            return false;
+        }
+        let text: String = ev.keystroke.key_char.iter().flat_map(|s| s.chars()).filter(|c| !c.is_control()).collect();
+        if text.is_empty() {
+            return false;
+        }
+        if !typing_selects {
+            // "Automatically type into the Search Box": typing filters the folder.
+            if text.trim().is_empty() && t.find.is_none() {
+                return false;
+            }
+            t.find.get_or_insert_default().push_str(&text);
+            t.find_focus = true;
+            t.find_caret_end = true;
+            t.view_dirty = true;
+            t.clear_selection();
+            t.reset_scroll = true;
+            return true;
+        }
+        if n == 0 || (text == " " && t.typeahead.is_empty()) {
+            return false;
+        }
+        for ch in text.chars() {
+            t.type_ahead(ch);
+        }
+        self.kb_focus_visible = true;
+        self.update_preview();
+        true
     }
 }
 

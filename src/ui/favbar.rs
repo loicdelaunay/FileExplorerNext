@@ -2,13 +2,13 @@
 //! Any file or folder can be added from its context menu; each favorite has
 //! its own name, color and icon (see `edit_ui`).
 
-use crate::app::App;
+use crate::app::Shell;
 use crate::i18n::t;
 use crate::settings::Favorite;
 use crate::ui::icons::{self, Icon};
-use crate::ui::{theme, widgets};
 use crate::util;
-use egui::{vec2, Color32, Sense, Stroke, StrokeKind, Ui};
+use gpui_kit::prelude::*;
+use gpui_kit::{div, AnyElement, Context, Window};
 use std::path::{Path, PathBuf};
 
 /// Icons offered in the customization dialog (stable names are persisted).
@@ -108,74 +108,12 @@ pub fn make_favorite(path: &Path) -> Favorite {
     }
 }
 
-/// Customization dialog content (name, color, icon).
-pub fn edit_ui(app: &mut App, ui: &mut Ui, idx: usize) -> bool {
-    let p = app.pal;
-    let Some(f) = app.s.favorites.get(idx).cloned() else { return false };
-    let mut changed = false;
-    let mut fav: Favorite = f;
-    let color = Color32::from_rgb(fav.color[0], fav.color[1], fav.color[2]);
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
-        ui.painter().rect_filled(r, 16, color.gamma_multiply(0.18));
-        icons::paint(ui.painter(), r.center(), icon_by_name(&fav.icon), 30.0, color);
-        ui.add_space(8.0);
-        ui.vertical(|ui| {
-            ui.label(egui::RichText::new(t("Name")).color(p.on_surface_variant));
-            let resp = ui.add(egui::TextEdit::singleline(&mut fav.label).desired_width(300.0));
-            changed |= resp.changed();
-        });
-    });
-    let g = widgets::wrapped(ui, &fav.path.to_string_lossy(), theme::body(11.5), p.on_surface_variant, 380.0, 2);
-    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-    ui.painter().galley(r.min, g, p.on_surface_variant);
-    ui.add_space(10.0);
-    widgets::section_title(ui, t("Color"));
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        for c in COLORS {
-            let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-            ui.painter().circle_filled(r.center(), 13.0, Color32::from_rgb(c[0], c[1], c[2]));
-            if fav.color == *c {
-                ui.painter().circle_stroke(r.center(), 13.5, Stroke::new(2.5, p.on_surface));
-                icons::paint(ui.painter(), r.center(), icons::ICON_CHECK, 16.0, Color32::WHITE);
-            }
-            if resp.clicked() {
-                fav.color = *c;
-                changed = true;
-            }
-        }
-    });
-    ui.add_space(10.0);
-    widgets::section_title(ui, t("Icon"));
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for (name, icon) in ICONS {
-            let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-            let sel = fav.icon == *name;
-            if sel {
-                ui.painter().rect_filled(r, 12, color.gamma_multiply(0.25));
-                ui.painter().rect_stroke(r, 12, Stroke::new(1.5, color), StrokeKind::Inside);
-            } else if resp.hovered() {
-                ui.painter().rect_filled(r, 12, p.hover());
-            }
-            icons::paint(ui.painter(), r.center(), icons::filled(*icon), 22.0, if sel { color } else { p.on_surface_variant });
-            if resp.clicked() {
-                fav.icon = name.to_string();
-                changed = true;
-            }
-        }
-    });
-    if changed {
-        if let Some(slot) = app.s.favorites.get_mut(idx) {
-            *slot = fav;
-        }
-        app.mark_settings_dirty();
-    }
-    true
+/// Customization dialog of a favorite (name, color, icon).
+pub fn edit_body(_app: &mut Shell, _idx: usize, _window: &mut Window, _cx: &mut Context<Shell>) -> AnyElement {
+    div().into_any_element()
 }
 
-pub fn add(app: &mut App, paths: Vec<PathBuf>) {
+pub fn add(app: &mut Shell, paths: Vec<PathBuf>) {
     let mut added = 0;
     for p in paths {
         if !app.s.favorites.iter().any(|f| util::paths_equal(&f.path, &p)) {
