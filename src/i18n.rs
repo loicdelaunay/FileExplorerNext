@@ -627,5 +627,4 @@ const FR: &[(&str, &str)] = &[
     ("Show where drives are mounted", "Afficher l'emplacement où les lecteurs sont montés"),
     ("Sub-pixel", "Sous-pixel"),
     ("chosen by the system", "choisi par le système"),
-    ("macOS always draws text in grayscale: these choices look the same there.", "macOS dessine toujours le texte en niveaux de gris : ces choix y donnent le même résultat."),
 ];
