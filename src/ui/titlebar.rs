@@ -12,7 +12,7 @@ use gpui_kit::{canvas, div, px, AnyElement, Bounds, Context, Empty, Hsla, MouseB
 
 pub const HEIGHT: f32 = 42.0;
 /// Room for the three buttons of macOS.
-const TRAFFIC_LIGHTS: f32 = 76.0;
+const TRAFFIC_LIGHTS: f32 = 86.0;
 /// Button of the other systems.
 const CONTROL_WIDTH: f32 = 46.0;
 /// Room for the "+" after the tabs.
