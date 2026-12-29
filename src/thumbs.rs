@@ -296,7 +296,7 @@ pub fn invalidate(paths: &std::collections::HashSet<std::path::PathBuf>) {
 /// A picture for the UI (`img(...)`).
 pub fn to_render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
     // GPUI wants BGRA.
-    for p in img.chunks_exact_mut(4) {
+    for p in img.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)]))

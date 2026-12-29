@@ -180,7 +180,7 @@ fn utf16(b: &[u8], f: fn([u8; 2]) -> u16) -> Option<String> {
     if b.len() % 2 != 0 {
         return None;
     }
-    let units: Vec<u16> = b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect();
+    let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| f([c[0], c[1]])).collect();
     String::from_utf16(&units).ok()
 }
 

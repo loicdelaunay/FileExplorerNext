@@ -409,8 +409,8 @@ unsafe fn hbitmap_to_rgba(hbmp: HBITMAP) -> Option<ShellImage> {
         if lines == 0 {
             return None;
         }
-        let has_alpha = buf.chunks_exact(4).any(|px| px[3] != 0);
-        for px in buf.chunks_exact_mut(4) {
+        let has_alpha = buf.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+        for px in buf.as_chunks_mut::<4>().0 {
             px.swap(0, 2); // BGRA -> RGBA
             if !has_alpha {
                 px[3] = 255;
@@ -514,31 +514,6 @@ pub fn accent_color() -> Option<[u8; 3]> {
             None
         }
     }
-}
-
-/// Font files to try for the UI (first existing wins), then fallbacks.
-pub fn ui_font_candidates() -> Vec<PathBuf> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let fonts = PathBuf::from(windir).join("Fonts");
-    vec![fonts.join("segoeui.ttf"), fonts.join("SegUIVar.ttf")]
-}
-
-pub fn fallback_font_candidates() -> Vec<(PathBuf, u32)> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let fonts = PathBuf::from(windir).join("Fonts");
-    // Symbols, CJK and Indic scripts (emoji are covered by egui's built-in font).
-    vec![
-        (fonts.join("seguisym.ttf"), 0),
-        (fonts.join("msyh.ttc"), 0),
-        (fonts.join("malgun.ttf"), 0),
-        (fonts.join("Nirmala.ttc"), 0),
-    ]
-}
-
-pub fn semibold_font_candidates() -> Vec<PathBuf> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let fonts = PathBuf::from(windir).join("Fonts");
-    vec![fonts.join("seguisb.ttf")]
 }
 
 // ---------------------------------------------------------------------------
@@ -1784,5 +1759,10 @@ pub fn set_gpu_preference(mode: crate::settings::GpuMode) {
 
 /// Folders opened as one item only exist on macOS.
 pub fn is_package(_path: &Path) -> bool {
+    false
+}
+
+/// Blocks are only shared on ReFS, where `CopyFile` does it by itself.
+pub fn clone_file(_src: &Path, _dst: &Path) -> bool {
     false
 }

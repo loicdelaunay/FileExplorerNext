@@ -228,7 +228,7 @@ fn put_back(ds: &[u8]) -> std::collections::HashMap<String, PathBuf> {
     let be32 = |i: usize| ds.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let utf16 = |i: usize, n: usize| -> Option<String> {
         let b = ds.get(i..i.checked_add(n.checked_mul(2)?)?)?;
-        String::from_utf16(&b.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok()
+        String::from_utf16(&b.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok()
     };
     let mut folders = std::collections::HashMap::new();
     let mut names = std::collections::HashMap::new();

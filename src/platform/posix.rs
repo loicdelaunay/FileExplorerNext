@@ -95,8 +95,10 @@ pub fn run_elevated(_args: &str) -> Result<(), String> {
     Err(crate::i18n::t("Only available on Windows").to_string())
 }
 
-pub fn elevated_entry(_args: &[String]) -> Option<i32> {
-    None
+/// `--check`: ends at once. The updater runs a new version this way before
+/// installing it: a missing library or a refused signature is seen in time.
+pub fn elevated_entry(args: &[String]) -> Option<i32> {
+    (args.get(1).map(String::as_str) == Some(crate::updater::ARG_CHECK)).then_some(0)
 }
 
 pub fn forward_to_explorer(_args: &[std::ffi::OsString]) -> bool {

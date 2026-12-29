@@ -137,7 +137,7 @@ fn run_request(req: ListRequest) {
             emit(AppEvent::ListDone {
                 tab: req.tab,
                 req: req.req,
-                error: Some(e.to_string()),
+                error: Some(crate::platform::explain_denied(&e)),
             });
             return;
         }

@@ -638,4 +638,11 @@ const FR: &[(&str, &str)] = &[
     ("Open the log", "Ouvrir le journal"),
     ("The application closed on an error last time: see Options > Advanced > Error log.", "L'application s'est fermée sur une erreur la dernière fois : voir Options > Avancé > Journal des erreurs."),
     ("The new text was kept in:", "Le nouveau texte a été conservé dans :"),
+    ("macOS protects this folder. Allow File Explorer Next in System Settings > Privacy & Security > Full Disk Access, then restart it.", "macOS protège ce dossier. Autorisez File Explorer Next dans Réglages Système > Confidentialité et sécurité > Accès complet au disque, puis redémarrez-le."),
+    ("The application runs from a disk image or a protected folder. Move it to the Applications folder, open it from there, then update.", "L'application est lancée depuis une image disque ou un dossier protégé. Déplacez-la dans le dossier Applications, ouvrez-la de là, puis mettez à jour."),
+    ("This version was installed by a package, or in a protected folder: install the new package from GitHub.", "Cette version a été installée par un paquet, ou dans un dossier protégé : installez le nouveau paquet depuis GitHub."),
+    ("macOS may have refused it: allow File Explorer Next in System Settings > Privacy & Security > App Management, or replace the application yourself.", "macOS l'a peut-être refusé : autorisez File Explorer Next dans Réglages Système > Confidentialité et sécurité > Gestion des apps, ou remplacez l'application vous-même."),
+    ("the downloaded file does not contain the application", "le fichier téléchargé ne contient pas l'application"),
+    ("the new version does not start on this system:", "la nouvelle version ne démarre pas sur ce système :"),
+    ("This release has no file for this system", "Cette version n'a pas de fichier pour ce système"),
 ];

@@ -103,7 +103,10 @@ fn db_path_candidates() -> Vec<PathBuf> {
     if let Ok(p) = std::env::var("FEN_DB") {
         v.push(PathBuf::from(p));
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    // Not inside a macOS application: its content is signed, and replaced by
+    // updates.
+    let portable = !cfg!(target_os = "macos");
+    if let Some(dir) = std::env::current_exe().ok().filter(|_| portable).and_then(|p| p.parent().map(Path::to_path_buf)) {
         v.push(dir.join(DB_FILE_NAME));
     }
     if let Some(dir) = dirs::data_local_dir() {
