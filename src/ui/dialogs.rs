@@ -178,11 +178,6 @@ fn dialog(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Opti
     Some(backdrop().on_click(outside).child(with_keys(frame(body), &focus, cx)).into_any_element())
 }
 
-/// The dialog box in the middle of the dimmed window; `body` sets its width.
-pub fn modal(body: impl IntoElement) -> AnyElement {
-    backdrop().child(frame(body)).into_any_element()
-}
-
 fn backdrop() -> Stateful<Div> {
     div().id("modal").absolute().inset_0().occlude().flex().items_center().justify_center().p(u(12.0)).bg(pal().scrim)
 }

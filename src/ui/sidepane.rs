@@ -555,7 +555,7 @@ fn open_editor(app: &mut Shell, path: &Path, cx: &mut Context<Shell>) {
 fn close_editor(app: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     if let Some(doc) = app.editor.take() {
         if doc.dirty() {
-            app.dialog = Some(Dialog::UnsavedEdit { doc: Box::new(doc), quit: false });
+            app.show_dialog(Dialog::UnsavedEdit { doc: Box::new(doc), quit: false });
         }
     }
     app.focus.focus(window, cx);
@@ -599,7 +599,7 @@ pub fn save_editor(app: &mut Shell, force: bool) {
         }
         Err(crate::textedit::SaveError::Changed) => app.dialog = Some(Dialog::EditConflict),
         Err(crate::textedit::SaveError::Io(m)) => {
-            app.dialog = Some(Dialog::Error { title: t("Save").to_string(), message: m });
+            app.show_dialog(Dialog::Error { title: t("Save").to_string(), message: m });
         }
     }
 }

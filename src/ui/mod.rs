@@ -91,6 +91,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self;
         app.apply_theme(cx);
+        app.next_dialog();
         crate::thumbs::begin_frame();
         // Keyboard shortcuts need something focused.
         if window.focused(cx).is_none() {

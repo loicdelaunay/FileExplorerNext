@@ -245,6 +245,8 @@ pub struct Shell {
     pub tree: NavTree,
     pub cmds: Vec<Cmd>,
     pub dialog: Option<Dialog>,
+    /// Shown once `dialog` is closed.
+    waiting_dialogs: std::collections::VecDeque<Dialog>,
     pub conflict: Option<ConflictUi>,
     pub toasts: Vec<(String, Instant)>,
     pub preview: PreviewState,
@@ -329,6 +331,7 @@ impl Shell {
             tree: NavTree::default(),
             cmds: Vec::new(),
             dialog: None,
+            waiting_dialogs: Default::default(),
             conflict: None,
             toasts: Vec::new(),
             preview: PreviewState::default(),
@@ -1100,11 +1103,21 @@ impl Shell {
         }
     }
 
+    /// Shows a dialog that comes from something happening in the background:
+    /// after the one already open, which may hold unsaved work.
+    pub fn show_dialog(&mut self, d: Dialog) {
+        self.waiting_dialogs.push_back(d);
+        self.next_dialog();
+    }
+
+    pub fn next_dialog(&mut self) {
+        if self.dialog.is_none() {
+            self.dialog = self.waiting_dialogs.pop_front();
+        }
+    }
+
     pub fn error(&mut self, title: &str, message: String) {
-        self.dialog = Some(Dialog::Error {
-            title: title.to_string(),
-            message,
-        });
+        self.show_dialog(Dialog::Error { title: title.to_string(), message });
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -1145,7 +1158,7 @@ impl Shell {
     fn leave_editor(&mut self, next: Option<&std::path::Path>) {
         let Some(doc) = self.editor.take_if(|d| Some(d.path.as_path()) != next) else { return };
         if doc.dirty() {
-            self.dialog = Some(Dialog::UnsavedEdit { doc: Box::new(doc), quit: false });
+            self.show_dialog(Dialog::UnsavedEdit { doc: Box::new(doc), quit: false });
         }
     }
 
@@ -1293,7 +1306,7 @@ impl Shell {
                 AppEvent::Quit => self.cmds.push(Cmd::Quit),
                 AppEvent::CopyCancelled(made) => {
                     if self.dialog.is_none() {
-                        self.dialog = Some(Dialog::CancelledCopy(made));
+                        self.show_dialog(Dialog::CancelledCopy(made));
                     }
                 }
                 AppEvent::DirChanged(dir) => {
