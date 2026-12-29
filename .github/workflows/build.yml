@@ -108,7 +108,8 @@ jobs:
 
   macos:
     name: macOS (universal .dmg, .zip)
-    runs-on: macos-latest
+    # Intel: these machines are easier to get, and both processors are built anyway.
+    runs-on: macos-15-intel
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0" # oldest one GPUI is made for
     steps:
