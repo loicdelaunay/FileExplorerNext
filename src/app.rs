@@ -13,7 +13,7 @@ use crate::settings::{Settings, ThemePref};
 use crate::tab::{Rename, Tab};
 use crate::ui::theme::{self, Palette};
 use crate::util;
-use gpui_kit::{AnyWindowHandle, Context, FocusHandle, KeyDownEvent, Pixels, Point, RenderImage, Size, Window};
+use gpui_kit::{AnyWindowHandle, Context, FocusHandle, KeyDownEvent, RenderImage, Window};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -67,11 +67,6 @@ pub struct PreviewState {
     pub rerender: bool,
     /// When the needed resolution last changed (renders are debounced).
     pub res_changed: Option<Instant>,
-    /// Zoomed page: scroll offset, page rect and scroll to apply.
-    pub offset: Point<Pixels>,
-    /// Size at which the page is drawn (points).
-    pub page_size: Option<Size<Pixels>>,
-    pub pan_to: Option<Point<Pixels>>,
 }
 
 #[derive(Default)]
@@ -2320,7 +2315,7 @@ impl Shell {
         } else if self.palette.is_some() {
             used = crate::ui::palette::on_key(self, ev, window, cx);
         } else {
-            used = false;
+            used = crate::ui::sidepane::on_key(self, ev, window, cx);
         }
         if used || self.palette.is_some() {
             if used {

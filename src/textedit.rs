@@ -95,7 +95,8 @@ pub fn save(doc: &mut Doc, force: bool) -> Result<Option<String>, SaveError> {
             return Err(SaveError::Changed);
         }
     }
-    let text = if doc.crlf { doc.text.replace('\n', "\r\n") } else { doc.text.clone() };
+    // (Pasted text may bring its own "\r\n".)
+    let text = if doc.crlf { doc.text.replace("\r\n", "\n").replace('\n', "\r\n") } else { doc.text.clone() };
     let mut note = None;
     let bytes = match encode(&text, doc.encoding) {
         Some(b) => b,
@@ -180,7 +181,7 @@ fn utf16(b: &[u8], f: fn([u8; 2]) -> u16) -> Option<String> {
     if b.len() % 2 != 0 {
         return None;
     }
-    let units: Vec<u16> = b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect();
+    let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect();
     String::from_utf16(&units).ok()
 }
 
@@ -242,6 +243,9 @@ mod tests {
         assert_eq!(save(&mut doc, false), Ok(None));
         assert!(!doc.dirty());
         assert_eq!(std::fs::read(&path).unwrap(), "\u{FEFF}un\r\ndeux\r\ntrois é\r\n".as_bytes());
+        doc.text = "un\r\ndeux\n".into();
+        assert_eq!(save(&mut doc, false), Ok(None));
+        assert_eq!(std::fs::read(&path).unwrap(), "\u{FEFF}un\r\ndeux\r\n".as_bytes());
 
         // Changed by another program meanwhile: not overwritten without force.
         std::thread::sleep(std::time::Duration::from_millis(20));

@@ -311,7 +311,10 @@ pub fn take_dropped() -> Vec<Arc<RenderImage>> {
 
 /// Releases a picture kept elsewhere (preview pane).
 pub fn drop_later(tex: Option<Arc<RenderImage>>) {
-    DROPPED.lock().extend(tex);
+    if tex.is_some() {
+        DROPPED.lock().extend(tex);
+        crate::events::request_repaint();
+    }
 }
 
 fn forget(slot: Option<Slot>) {
