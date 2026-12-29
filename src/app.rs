@@ -1165,6 +1165,7 @@ impl App {
                     }
                 }
                 AppEvent::Activate(args) => self.activate(ctx, args),
+                AppEvent::Quit => self.cmds.push(Cmd::Quit),
                 AppEvent::CopyCancelled(made) => {
                     if self.dialog.is_none() {
                         self.dialog = Some(Dialog::CancelledCopy(made));
@@ -1910,7 +1911,7 @@ impl App {
             Cmd::DoPurge { all } => {
                 if all {
                     std::thread::spawn(|| {
-                        if let Ok(items) = trash::os_limited::list() {
+                        if let Ok(items) = crate::trashbin::list() {
                             if !items.is_empty() {
                                 ops::start(Op::Purge(items));
                             }
@@ -2460,19 +2461,14 @@ fn list_trash(tab: u64, req: u64) {
         .name("trash-list".into())
         .spawn(move || {
             crate::platform::init_com_for_thread();
-            match trash::os_limited::list() {
+            match crate::trashbin::list() {
                 Ok(mut items) => {
                     items.sort_by_key(|i| std::cmp::Reverse(i.time_deleted));
                     let entries = items
                         .iter()
                         .map(|it| {
                             let name = it.name.to_string_lossy().into_owned();
-                            let meta = trash::os_limited::metadata(it).ok();
-                            let (is_dir, size) = match meta.map(|m| m.size) {
-                                Some(trash::TrashItemSize::Entries(_)) => (true, 0),
-                                Some(trash::TrashItemSize::Bytes(b)) => (false, b),
-                                None => (false, 0),
-                            };
+                            let (is_dir, size) = crate::trashbin::metadata(it);
                             FileEntry {
                                 ext: if is_dir { String::new() } else { util::ext_of(&name) }.into_boxed_str(),
                                 path: it.original_path(),
@@ -2504,7 +2500,7 @@ fn list_trash(tab: u64, req: u64) {
                     req,
                     entries: Vec::new(),
                     items: Vec::new(),
-                    error: Some(e.to_string()),
+                    error: Some(e),
                 }),
             }
         })

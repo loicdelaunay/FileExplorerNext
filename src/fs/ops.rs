@@ -518,7 +518,7 @@ fn run(op: Op, st: &OpHandle) -> OpResult {
         Op::Restore(items) => {
             st.lock().scanning = false;
             let refresh: Vec<PathBuf> = items.iter().map(|i| i.original_parent.clone()).collect();
-            trash::os_limited::restore_all(items).map_err(|e| (e.to_string(), refresh.clone()))?;
+            crate::trashbin::restore_all(items).map_err(|e| (e, refresh.clone()))?;
             Ok((refresh, Vec::new()))
         }
         Op::Purge(items) => {
@@ -526,7 +526,7 @@ fn run(op: Op, st: &OpHandle) -> OpResult {
                 purge_fast(items, st).map_err(|e| (e, Vec::new()))?;
             } else {
                 st.lock().scanning = false;
-                trash::os_limited::purge_all(items).map_err(|e| (e.to_string(), Vec::new()))?;
+                crate::trashbin::purge_all(items).map_err(|e| (e, Vec::new()))?;
             }
             Ok((Vec::new(), Vec::new()))
         }
@@ -1535,8 +1535,8 @@ fn recycle(paths: &[PathBuf]) -> Result<(), String> {
         (paths.to_vec(), Vec::new())
     };
     if !rest.is_empty() {
-        if let Err(e) = trash::delete_all(&rest) {
-            errors.push(e.to_string());
+        if let Err(e) = crate::trashbin::delete_all(&rest) {
+            errors.push(e);
         }
     }
     if errors.is_empty() {
@@ -1601,8 +1601,8 @@ fn purge_fast(items: Vec<trash::TrashItem>, st: &OpHandle) -> Result<(), String>
     }
     crate::platform::notify_dirs_changed(&dirs);
     if !rest.is_empty() && !st.lock().cancel.load(Ordering::Relaxed) {
-        if let Err(e) = trash::os_limited::purge_all(rest) {
-            errors.push(e.to_string());
+        if let Err(e) = crate::trashbin::purge_all(rest) {
+            errors.push(e);
         }
     }
     if errors.is_empty() {
@@ -1759,20 +1759,9 @@ fn undo_action(action: UndoAction) -> Result<Vec<PathBuf>, String> {
         }
         UndoAction::Recycled(paths) => {
             let refresh = parents(&paths);
-            let items = trash::os_limited::list().map_err(|e| e.to_string())?;
-            let mut wanted: Vec<trash::TrashItem> = Vec::new();
-            for p in &paths {
-                // Most recently deleted item with that original path.
-                if let Some(it) = items
-                    .iter()
-                    .filter(|i| util::paths_equal(&i.original_path(), p))
-                    .max_by_key(|i| i.time_deleted)
-                {
-                    wanted.push(it.clone());
-                }
-            }
+            let wanted = crate::trashbin::find(&paths)?;
             if !wanted.is_empty() {
-                trash::os_limited::restore_all(wanted).map_err(|e| e.to_string())?;
+                crate::trashbin::restore_all(wanted)?;
             }
             Ok(refresh)
         }

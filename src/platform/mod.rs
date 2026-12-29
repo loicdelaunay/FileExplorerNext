@@ -1,6 +1,7 @@
 //! Operating system integration. Windows gets the native shell behaviour
 //! (ShellExecute, native "Open with" / "Properties" dialogs, CF_HDROP clipboard,
-//! shell thumbnails and icons); other platforms get reasonable fallbacks.
+//! shell thumbnails and icons), macOS its own (Quick Look, NSWorkspace, Trash,
+//! AppKit drag and drop); Linux gets reasonable fallbacks.
 
 #[cfg(windows)]
 mod windows;
@@ -8,8 +9,18 @@ mod windows;
 pub use self::windows::*;
 
 #[cfg(not(windows))]
-mod unix;
+mod posix;
 #[cfg(not(windows))]
+pub use self::posix::*;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use self::macos::*;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod unix;
+#[cfg(not(any(windows, target_os = "macos")))]
 pub use self::unix::*;
 
 use std::collections::HashMap;

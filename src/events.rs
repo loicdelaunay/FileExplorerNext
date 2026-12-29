@@ -70,6 +70,8 @@ pub enum AppEvent {
         path: PathBuf,
         error: Option<String>,
     },
+    /// "Quit" of the system's menu (macOS).
+    Quit,
     /// Another launch handed over its command line (single instance).
     Activate(Vec<String>),
     /// A copy was cancelled; these top-level items were already copied.

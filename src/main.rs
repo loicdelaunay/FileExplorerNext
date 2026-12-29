@@ -31,6 +31,7 @@ mod folderthumbs;
 mod gpu;
 mod instance;
 mod thumbs;
+mod trashbin;
 mod updater;
 mod ui;
 mod util;

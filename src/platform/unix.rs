@@ -1,3 +1,4 @@
+use super::ShellImage;
 use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_READONLY};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -36,35 +37,11 @@ pub fn open_with(path: &Path) -> Result<(), String> {
     open_path(path)
 }
 
-pub fn run_as_admin(path: &Path) -> Result<(), String> {
-    open_path(path)
-}
-
-pub fn show_properties(_path: &Path) -> bool {
-    false
-}
-
-pub fn has_native_properties() -> bool {
-    false
-}
-
 pub fn open_terminal(dir: &Path) {
     for term in ["x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"] {
         if std::process::Command::new(term).current_dir(dir).spawn().is_ok() {
             return;
         }
-    }
-}
-
-pub fn spawn_new_window(path: Option<&Path>) {
-    if let Ok(exe) = std::env::current_exe() {
-        let mut cmd = std::process::Command::new(exe);
-        // A real new window: not handed to the resident instance.
-        cmd.arg(crate::instance::ARG_NEW_PROCESS);
-        if let Some(p) = path {
-            cmd.arg(p);
-        }
-        let _ = cmd.spawn();
     }
 }
 
@@ -78,14 +55,6 @@ pub fn clipboard_has_files() -> bool {
 
 pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
     None
-}
-
-pub fn init_com_for_thread() {}
-
-pub struct ShellImage {
-    pub w: u32,
-    pub h: u32,
-    pub rgba: Vec<u8>,
 }
 
 pub fn supports_shell_images() -> bool {
@@ -199,33 +168,11 @@ pub fn fallback_font_candidates() -> Vec<(PathBuf, u32)> {
     ]
 }
 
-pub fn has_native_context_menu() -> bool {
-    false
-}
-
-pub fn show_native_context_menu(_paths: &[PathBuf]) -> Result<(), String> {
-    Err("not supported".into())
-}
-
 /// Lowers the scheduling priority of the calling thread (Linux: per-thread nice).
 pub fn background_thread_priority() {
     unsafe {
         let _ = libc::nice(10);
     }
-}
-
-/// Windows Explorer pins only exist on Windows.
-pub fn explorer_pinned_items() -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
-    Err(crate::i18n::t("Only available on Windows").to_string())
-}
-
-/// The Windows copy engine does not exist elsewhere.
-pub fn has_shell_transfer() -> bool {
-    false
-}
-
-pub fn shell_transfer(_srcs: &[PathBuf], _dest: &Path, _is_move: bool) -> Result<(), String> {
-    Err(crate::i18n::t("Only available on Windows").to_string())
 }
 
 /// No native folder picker here (the path is typed instead).
@@ -264,68 +211,11 @@ pub fn start_native_drag(_paths: &[PathBuf]) -> bool {
     false
 }
 
-/// Windows font smoothing settings (enabled, ClearType, contrast): not here.
-pub fn font_smoothing() -> Option<(bool, bool, u32)> {
-    None
-}
-
-/// Replacing the system file manager is only supported on Windows.
-pub fn can_be_default_file_manager() -> bool {
-    false
-}
-
-pub fn default_file_manager_exe() -> Option<PathBuf> {
-    None
-}
-
-pub fn set_default_file_manager(_exe: &Path) -> Result<(), String> {
-    Err(crate::i18n::t("Only available on Windows").to_string())
-}
-
-pub fn restore_windows_explorer() -> Result<(), String> {
-    Err(crate::i18n::t("Only available on Windows").to_string())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DefaultScope {
-    User,
-    Machine,
-}
-
-pub fn default_file_manager() -> Option<(PathBuf, DefaultScope)> {
-    None
-}
-
-pub fn set_default_file_manager_in(_exe: &Path, _scope: DefaultScope) -> Result<(), String> {
-    Err(crate::i18n::t("Only available on Windows").to_string())
-}
-
-pub fn restore_windows_explorer_in(_scope: DefaultScope) -> Result<(), String> {
-    Err(crate::i18n::t("Only available on Windows").to_string())
-}
-
-pub fn run_elevated(_args: &str) -> Result<(), String> {
-    Err(crate::i18n::t("Only available on Windows").to_string())
-}
-
-pub fn elevated_entry(_args: &[String]) -> Option<i32> {
-    None
-}
-
-pub fn forward_to_explorer(_args: &[std::ffi::OsString]) -> bool {
-    false
-}
-
-/// Background residency: on Linux the window is hidden through egui.
-pub fn remember_main_thread() {}
-
 pub fn hide_main_window() -> bool {
     false
 }
 
 pub fn show_main_window() {}
-
-pub fn allow_set_foreground(_pid: u32) {}
 
 fn autostart_file() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("autostart").join("file-explorer-next.desktop"))
@@ -375,9 +265,3 @@ pub fn trash_item_files(item: &trash::TrashItem) -> Option<(PathBuf, PathBuf)> {
     Some((data, info))
 }
 
-pub fn notify_dirs_changed(_dirs: &[PathBuf]) {}
-
-/// Programs holding a file open (only Windows refuses to delete them).
-pub fn locking_processes(_path: &Path) -> Vec<String> {
-    Vec::new()
-}
