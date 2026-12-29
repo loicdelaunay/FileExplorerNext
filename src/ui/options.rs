@@ -832,6 +832,10 @@ fn appearance(app: &mut Shell, page: Div, cx: &mut Context<Shell>) -> Div {
         .child(row(t("Accent color")).child(div().flex_none().flex().items_center().gap(u(6.0)).children(system).children(swatches)))
         .child(segmented(t("Language"), s.lang, &langs, cx, |s, v| s.lang = v))
         .child(segmented(t("UI scale"), s.ui_scale, &scales, cx, |s, v| s.ui_scale = v));
+    // macOS always draws text in grayscale.
+    if cfg!(target_os = "macos") {
+        return page;
+    }
     text_rendering(app, page, cx)
 }
 
@@ -848,7 +852,6 @@ fn text_rendering(app: &mut Shell, page: Div, cx: &mut Context<Shell>) -> Div {
     });
     page.child(group(t("Text rendering")))
         .children(choices)
-        .when(cfg!(target_os = "macos"), |d| d.child(note(t("macOS always draws text in grayscale: these choices look the same there."))))
         // Sample in the current rendering.
         .child(
             div()
