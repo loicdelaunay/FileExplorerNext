@@ -339,7 +339,11 @@ pub fn apply(p: &Palette, ui_scale: f32, text: TextRendering, cx: &mut gpui_kit:
         TextRendering::Smooth => M::Grayscale,
     });
     Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
-    let th = Theme::global_mut(cx);
+    // `update` keeps the library's copies of the colors in step.
+    Theme::update(cx, |th| library_theme(th, p));
+}
+
+fn library_theme(th: &mut Theme, p: &Palette) {
     if cfg!(windows) {
         th.font_family = SharedString::from(font_family());
     }
