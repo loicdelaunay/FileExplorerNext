@@ -135,39 +135,6 @@ pub fn accent_color() -> Option<[u8; 3]> {
     None
 }
 
-pub fn ui_font_candidates() -> Vec<PathBuf> {
-    [
-        "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Regular.ttf",
-        "/usr/share/fonts/truetype/roboto/Roboto-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .collect()
-}
-
-pub fn semibold_font_candidates() -> Vec<PathBuf> {
-    [
-        "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Medium.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .collect()
-}
-
-pub fn fallback_font_candidates() -> Vec<(PathBuf, u32)> {
-    vec![
-        (PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"), 0),
-        (PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), 0),
-    ]
-}
-
 /// Lowers the scheduling priority of the calling thread (Linux: per-thread nice).
 pub fn background_thread_priority() {
     unsafe {
@@ -259,8 +226,22 @@ pub fn trash_item_files(item: &trash::TrashItem) -> Option<(PathBuf, PathBuf)> {
     Some((data, info))
 }
 
-
 /// Folders opened as one item only exist on macOS.
 pub fn is_package(_path: &Path) -> bool {
+    false
+}
+
+/// Copies a file at once by sharing its blocks (btrfs, XFS...). False: not
+/// possible here (nothing is left at `dst`).
+pub fn clone_file(src: &Path, dst: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(from) = std::fs::File::open(src) else { return false };
+    let Ok(to) = std::fs::OpenOptions::new().write(true).create_new(true).open(dst) else { return false };
+    // SAFETY: both descriptors are open during the call.
+    if unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) } == 0 {
+        return true;
+    }
+    drop(to);
+    let _ = std::fs::remove_file(dst);
     false
 }

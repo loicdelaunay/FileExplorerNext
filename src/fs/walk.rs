@@ -120,10 +120,22 @@ pub fn read_entries(dir: &Path) -> Vec<FileEntry> {
 /// Should the walker descend into this entry?
 #[inline]
 pub fn descend(e: &FileEntry) -> bool {
-    e.is_dir && e.attrs & ATTR_LINK == 0
+    e.is_dir && e.attrs & ATTR_LINK == 0 && !crate::platform::is_duplicate_dir(&e.path)
 }
 
-/// Total size / file count / folder count of a set of paths (Properties dialog).
+/// Does a walk of `root` reach `path`? Not when it is on another disk seen
+/// through a folder that is never entered (macOS: /Volumes).
+pub fn reaches(root: &Path, path: &Path) -> bool {
+    reaches_with(root, path, crate::platform::is_duplicate_dir)
+}
+
+fn reaches_with(root: &Path, path: &Path, never_entered: impl Fn(&Path) -> bool) -> bool {
+    crate::util::path_starts_with(path, root) && !path.ancestors().take_while(|a| !crate::util::paths_equal(a, root)).any(never_entered)
+}
+
+/// Total size / file count / folder count of a set of paths (Properties
+/// dialog, copies). Links found in the folders count as files without
+/// content on Unix, where they are copied as links.
 pub fn measure(
     paths: &[PathBuf],
     cancel: &AtomicBool,
@@ -149,7 +161,9 @@ pub fn measure(
         walk(p.clone(), (), threads, cancel, |_, _, entries| {
             let mut sub = Vec::new();
             for e in entries {
-                if e.is_dir {
+                if cfg!(unix) && e.attrs & ATTR_LINK != 0 {
+                    files.fetch_add(1, Ordering::Relaxed);
+                } else if e.is_dir {
                     dirs.fetch_add(1, Ordering::Relaxed);
                     if descend(&e) {
                         sub.push((e.path, ()));
@@ -176,4 +190,20 @@ pub fn measure(
         files.load(Ordering::Relaxed),
         dirs.load(Ordering::Relaxed),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_disks_are_not_reached_from_the_root() {
+        let reaches = |root: &str, path: &str| reaches_with(Path::new(root), Path::new(path), |p| p == Path::new("/Volumes"));
+        assert!(reaches("/", "/Users/me"));
+        assert!(!reaches("/", "/Volumes/USB/photos"));
+        assert!(!reaches("/", "/Volumes"));
+        assert!(reaches("/Volumes/USB", "/Volumes/USB/photos"));
+        assert!(reaches("/Volumes", "/Volumes/USB"));
+        assert!(!reaches("/Users", "/Volumes/USB"));
+    }
 }

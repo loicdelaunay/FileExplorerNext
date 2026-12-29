@@ -194,18 +194,30 @@ fn remove_non_dir(p: &Path, link: bool) -> io::Result<()> {
     retry_read_only(p, |p| std::fs::remove_file(p))
 }
 
+/// Clears the read-only flag; on Unix, for the owner only.
+pub fn make_writable(p: &Path, md: &std::fs::Metadata) -> io::Result<()> {
+    if cfg!(unix) && md.file_type().is_symlink() {
+        return Err(io::ErrorKind::PermissionDenied.into()); // would change what it leads to
+    }
+    let mut perm = md.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perm.set_mode(perm.mode() | if md.is_dir() { 0o700 } else { 0o200 });
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(p, perm)
+}
+
 /// Read-only files (Windows) refuse deletion: clear the flag and retry.
 fn retry_read_only(p: &Path, f: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     match f(p) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             if let Ok(md) = std::fs::symlink_metadata(p) {
-                let mut perm = md.permissions();
-                if perm.readonly() {
-                    #[allow(clippy::permissions_set_readonly_false)]
-                    perm.set_readonly(false);
-                    if std::fs::set_permissions(p, perm).is_ok() {
-                        return f(p);
-                    }
+                if md.permissions().readonly() && make_writable(p, &md).is_ok() {
+                    return f(p);
                 }
             }
             Err(e)

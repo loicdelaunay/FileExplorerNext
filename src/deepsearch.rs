@@ -220,7 +220,7 @@ pub fn whole_pc_roots() -> Vec<PathBuf> {
     roots.sort_by_key(|p| p.as_os_str().len());
     let mut out: Vec<PathBuf> = Vec::new();
     for r in roots {
-        if !out.iter().any(|o| crate::util::path_starts_with(&r, o)) {
+        if !out.iter().any(|o| crate::fs::walk::reaches(o, &r)) {
             out.push(r);
         }
     }
@@ -229,7 +229,8 @@ pub fn whole_pc_roots() -> Vec<PathBuf> {
 
 /// Runs a deep search and streams results / progress to the receiver.
 pub fn run(job: Job, matcher: &Matcher, needle: Option<Needle>, cancel: &Arc<AtomicBool>) -> Progress {
-    let Job { tab, req, roots, skip, show_hidden, system_dirs, light, max_results } = job;
+    let Job { tab, req, mut roots, skip, show_hidden, system_dirs, light, max_results } = job;
+    roots.retain(|r| !skip.iter().any(|k| crate::util::paths_equal(k, r)));
     let started = Instant::now();
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let walkers = if light { cores.clamp(2, 8) } else { (cores * 2).clamp(4, 32) };
@@ -390,7 +391,7 @@ fn file_contains(path: &Path, needle: &Needle, buf: &mut [u8], sh: &Shared) -> b
         if utf16 {
             // UTF-16LE text (Windows "Unicode" files): decode and compare.
             let even = len & !1;
-            let units: Vec<u16> = buf[..even].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = buf[..even].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             text16.push_str(&String::from_utf16_lossy(&units).to_lowercase());
             if text16.contains(&needle.lower) {
                 return true;

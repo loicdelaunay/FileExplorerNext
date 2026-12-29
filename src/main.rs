@@ -214,7 +214,6 @@ pub(crate) fn open_main_window(shell: Entity<app::Shell>, cx: &mut App) {
         });
         #[cfg(windows)]
         {
-            use raw_window_handle::HasWindowHandle as _;
             if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(window) {
                 if let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() {
                     platform::set_main_window(w.hwnd.get());

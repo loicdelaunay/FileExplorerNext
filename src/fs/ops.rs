@@ -551,9 +551,45 @@ struct DoneFile {
     modified: Option<std::time::SystemTime>,
 }
 
+/// Links are copied as links (Unix). Windows keeps its own behaviour.
+fn is_link(p: &Path) -> bool {
+    cfg!(unix) && std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// A folder with content to copy, not a link to one (Unix).
+fn is_real_dir(p: &Path) -> bool {
+    p.is_dir() && !is_link(p)
+}
+
+/// Metadata of what is copied: the link itself on Unix.
+fn item_metadata(p: &Path) -> std::io::Result<std::fs::Metadata> {
+    if cfg!(unix) {
+        std::fs::symlink_metadata(p)
+    } else {
+        std::fs::metadata(p)
+    }
+}
+
+/// Two links are the same item only if they are the same link, wherever
+/// they lead.
+#[cfg(unix)]
+fn same_links(a: &Path, b: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (x, y) = (std::fs::symlink_metadata(a).ok()?, std::fs::symlink_metadata(b).ok()?);
+    (x.file_type().is_symlink() && y.file_type().is_symlink()).then(|| x.dev() == y.dev() && x.ino() == y.ino())
+}
+
+#[cfg(not(unix))]
+fn same_links(_a: &Path, _b: &Path) -> Option<bool> {
+    None
+}
+
 /// Do both paths lead to the same item? Follows links, junctions, `subst`
 /// and mapped drives, short names and letter case.
 fn same_item(a: &Path, b: &Path) -> bool {
+    if let Some(same) = same_links(a, b) {
+        return same;
+    }
     util::paths_equal(a, b)
         || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
@@ -591,8 +627,8 @@ pub const PART_SUFFIX: &str = ".fen-part";
 /// Gives `part` its final name, replacing the old file if any.
 fn finish_part(part: &Path, dst: &Path) -> std::io::Result<()> {
     match std::fs::rename(part, dst) {
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            // Replacing a read-only file (Windows).
+        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+            // Replacing a read-only file.
             let mut perm = std::fs::symlink_metadata(dst)?.permissions();
             if !perm.readonly() {
                 return Err(e);
@@ -647,6 +683,8 @@ struct Ctx<'a> {
     jobs: Vec<(PathBuf, PathBuf, u64)>,
     /// Copies (not moves) can switch to parallel while running.
     can_parallel: bool,
+    /// Created folders whose attributes are still to be copied.
+    new_dirs: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Ctx<'_> {
@@ -672,6 +710,15 @@ impl Ctx<'_> {
             parallel: 1,
             jobs: Vec::new(),
             can_parallel: false,
+            new_dirs: Vec::new(),
+        }
+    }
+
+    /// Attributes of the created folders, once they are filled: access
+    /// lists could forbid adding files.
+    fn finish_dirs(&mut self) {
+        for (src, dst) in std::mem::take(&mut self.new_dirs) {
+            crate::platform::copy_extended(&src, &dst);
         }
     }
 
@@ -882,15 +929,15 @@ fn transfer_with(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool,
     // Pre-scan for progress (bytes and item count). It can take long with
     // many files (the card then offers "Copy as ZIP").
     st.lock().scan_since = Some(Instant::now());
-    let (bytes, files, dirs) = crate::fs::walk::measure(&srcs, &cancel, |b, f, d| {
+    let (bytes, items) = measure_copy(&srcs, &cancel, |b, n| {
         let mut s = st.lock();
         s.scan_bytes = b;
-        s.scan_items = f + d;
+        s.scan_items = n;
     });
     {
         let mut s = st.lock();
         s.total_bytes = bytes;
-        s.total_items = files + dirs;
+        s.total_items = items;
         s.scanning = false;
     }
 
@@ -926,7 +973,7 @@ fn transfer_with(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool,
             }
             continue;
         }
-        let src_is_dir = src.is_dir();
+        let src_is_dir = is_real_dir(src);
         if src_is_dir && is_inside(&dest, src) {
             errors.push(format!(
                 "{}: the destination folder is a subfolder of the source folder.",
@@ -1016,6 +1063,7 @@ fn transfer_with(srcs: Vec<PathBuf>, dest: PathBuf, is_move: bool, resume: bool,
             errors.push(e.to_string());
         }
     }
+    ctx.finish_dirs();
     if ctx.cancelled() && !is_move {
         made.retain(|p| p.exists());
         st.lock().made = made;
@@ -1051,6 +1099,9 @@ pub fn resumable_jobs() -> Vec<crate::db::Job> {
 
 /// Resume: is `dst` this very file, already copied?
 fn already_copied(src: &Path, dst: &Path) -> bool {
+    if is_link(src) {
+        return matches!((std::fs::read_link(src), std::fs::read_link(dst)), (Ok(a), Ok(b)) if a == b);
+    }
     match (std::fs::metadata(src), std::fs::metadata(dst)) {
         (Ok(a), Ok(b)) => a.is_file() && b.is_file() && a.len() == b.len() && same_time(&a, &b),
         _ => false,
@@ -1063,7 +1114,7 @@ fn already_copied(src: &Path, dst: &Path) -> bool {
 fn delete_moved(files: &[DoneFile], dirs: &[PathBuf]) -> Vec<String> {
     let mut errors = Vec::new();
     for f in files {
-        let unchanged = std::fs::metadata(&f.src).is_ok_and(|m| m.len() == f.len && m.modified().ok() == f.modified);
+        let unchanged = item_metadata(&f.src).is_ok_and(|m| m.len() == f.len && m.modified().ok() == f.modified);
         if !unchanged {
             continue;
         }
@@ -1102,6 +1153,7 @@ fn copy_item(src: &Path, dst: &Path, ctx: &mut Ctx, fresh: bool) -> std::io::Res
         ctx.undo.push(dst.to_path_buf());
     }
     if md.is_dir() {
+        let created = std::fs::symlink_metadata(dst).is_err();
         if let Err(e) = std::fs::create_dir_all(dst) {
             return ctx.fail(src, dst, &e);
         }
@@ -1141,7 +1193,7 @@ fn copy_item(src: &Path, dst: &Path, ctx: &mut Ctx, fresh: bool) -> std::io::Res
                 // Two names that differ only by letter case: keep both.
                 let sib = siblings.get_or_insert_with(|| names_of(&children));
                 target = free_name(dst, &name, false, ctx, sib);
-            } else if target.exists() && !child.is_dir() && !(ctx.resume && already_copied(child, &target)) {
+            } else if item_metadata(&target).is_ok() && !is_real_dir(child) && !(ctx.resume && already_copied(child, &target)) {
                 child_new = false;
                 if same_item(child, &target) {
                     continue;
@@ -1164,6 +1216,14 @@ fn copy_item(src: &Path, dst: &Path, ctx: &mut Ctx, fresh: bool) -> std::io::Res
             }
             copy_item(child, &target, ctx, child_new)?;
         }
+        if created {
+            #[cfg(unix)]
+            keep_private(&md, dst);
+            ctx.new_dirs.push((src.to_path_buf(), dst.to_path_buf()));
+            if !ctx.is_parallel() {
+                ctx.finish_dirs();
+            }
+        }
         Ok(())
     } else if ctx.is_parallel() {
         // Copied later by the worker threads.
@@ -1173,7 +1233,7 @@ fn copy_item(src: &Path, dst: &Path, ctx: &mut Ctx, fresh: bool) -> std::io::Res
     } else {
         ctx.st.lock().current = util::file_name_of(src);
         // As it was before reading it: modified meanwhile = not deleted.
-        let before = std::fs::metadata(src).ok();
+        let before = item_metadata(src).ok();
         match copy_file(src, dst, md.len(), ctx) {
             Ok(status) => {
                 let mut s = ctx.st.lock();
@@ -1298,6 +1358,20 @@ fn copy_file(src: &Path, dst: &Path, len: u64, ctx: &Ctx) -> std::io::Result<Fil
     if ctx.cancelled() {
         return Ok(FileStatus::Skipped);
     }
+    #[cfg(unix)]
+    if is_link(src) {
+        match copy_link(src, dst) {
+            // The destination cannot hold links (USB stick): what the link
+            // leads to is copied instead, if it is a file.
+            Err(_) if src.is_file() => {}
+            r => return r.map(|()| FileStatus::Copied),
+        }
+    }
+    // Reading a pipe or a device could wait forever.
+    #[cfg(unix)]
+    if std::fs::metadata(src).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        return Err(std::io::Error::other(t("not a regular file")));
+    }
     // Small new file: written directly (one operation less, it matters with
     // thousands of them); a resumed copy compares it with the source.
     const SMALL: u64 = 1024 * 1024;
@@ -1322,6 +1396,68 @@ fn copy_file(src: &Path, dst: &Path, len: u64, ctx: &Ctx) -> std::io::Result<Fil
             let _ = remove_path(&out);
             Err(e)
         }
+    }
+}
+
+/// Copies the link itself. Like for files, what bears the final name is
+/// only replaced at the end.
+#[cfg(unix)]
+fn copy_link(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let to = std::fs::read_link(src)?;
+    let part = part_path(dst);
+    if is_link(&part) {
+        std::fs::remove_file(&part)?; // left by an interrupted copy
+    }
+    std::os::unix::fs::symlink(to, &part)?;
+    finish_part(&part, dst).inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })
+}
+
+/// A copied folder is not more open to the other users than its source; the
+/// user can always write in it.
+#[cfg(unix)]
+fn keep_private(src: &std::fs::Metadata, dst: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(md) = std::fs::metadata(dst) {
+        let now = md.permissions().mode();
+        let wanted = now & (src.permissions().mode() | 0o700 | !0o777);
+        if wanted != now {
+            let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(wanted));
+        }
+    }
+}
+
+/// Bytes and items to copy. A link is one item without content (Unix).
+fn measure_copy(srcs: &[PathBuf], cancel: &AtomicBool, mut progress: impl FnMut(u64, u64) + Send) -> (u64, u64) {
+    let (links, items): (Vec<PathBuf>, Vec<PathBuf>) = srcs.iter().cloned().partition(|p| is_link(p));
+    let links = links.len() as u64;
+    let (bytes, files, dirs) = crate::fs::walk::measure(&items, cancel, |b, f, d| progress(b, links + f + d));
+    (bytes, links + files + dirs)
+}
+
+/// Big file on the same volume: instant when the file system can share the
+/// blocks. Replaces an unusable partial copy at `out`.
+fn clone_big(src: &Path, out: &Path) -> bool {
+    if cfg!(windows) || !src.is_file() {
+        return false;
+    }
+    let _ = std::fs::remove_file(out);
+    crate::platform::clone_file(src, out)
+}
+
+/// Date of a file copied by the system: the one of the source, or now.
+fn set_date(src: &std::fs::Metadata, out: &Path, ctx: &Ctx) {
+    let date = if ctx.opts.keep_dates {
+        src.modified()
+    } else if cfg!(target_os = "macos") {
+        Ok(std::time::SystemTime::now()) // the system kept the date
+    } else {
+        return;
+    };
+    // Opened for reading: enough on Unix, and possible for a read-only file.
+    if let (Ok(m), Ok(f)) = (date, std::fs::File::open(out)) {
+        let _ = f.set_modified(m);
     }
 }
 
@@ -1352,14 +1488,19 @@ fn write_copy(src: &Path, out: &Path, len: u64, ctx: &Ctx, small: bool) -> std::
         s.resumed_bytes += offset;
     }
     let mut copied = offset;
-    if small {
+    if !small && offset == 0 && clone_big(src, out) {
+        ctx.add_bytes(len);
+        if per_file {
+            ctx.st.lock().cur_done = len;
+        }
+        set_date(&src_md, out, ctx);
+        let _ = std::fs::set_permissions(out, src_md.permissions());
+    } else if small {
         std::fs::copy(src, out)?;
         ctx.add_bytes(len);
         // Windows keeps the date by itself.
-        if cfg!(not(windows)) && ctx.opts.keep_dates {
-            if let (Ok(m), Ok(f)) = (src_md.modified(), std::fs::OpenOptions::new().write(true).open(out)) {
-                let _ = f.set_modified(m);
-            }
+        if cfg!(not(windows)) {
+            set_date(&src_md, out, ctx);
         }
     } else {
         let mut input = std::fs::File::open(src)?;
@@ -1397,6 +1538,7 @@ fn write_copy(src: &Path, out: &Path, len: u64, ctx: &Ctx, small: bool) -> std::
             }
         }
         output.flush()?;
+        crate::platform::copy_extended(src, out);
         if ctx.opts.keep_dates {
             if let Ok(m) = src_md.modified() {
                 let _ = output.set_modified(m);
@@ -1450,15 +1592,12 @@ pub fn discard_job(job: &crate::db::Job) {
 /// Copies failed files again (TeraCopy "Retry").
 fn retry(pairs: Vec<(PathBuf, PathBuf)>, st: &OpHandle) -> OpResult {
     let refresh: Vec<PathBuf> = parents(&pairs.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>());
-    let (bytes, files, dirs) = crate::fs::walk::measure(
-        &pairs.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
-        &st.lock().cancel.clone(),
-        |_, _, _| {},
-    );
+    let cancel = st.lock().cancel.clone();
+    let (bytes, items) = measure_copy(&pairs.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(), &cancel, |_, _| {});
     {
         let mut s = st.lock();
         s.total_bytes = bytes;
-        s.total_items = files + dirs;
+        s.total_items = items;
         s.scanning = false;
     }
     let mut ctx = Ctx::new(st, false);
@@ -1487,10 +1626,7 @@ fn remove_path(p: &Path) -> std::io::Result<()> {
     match r {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             // Read-only files on Windows: clear the flag and retry.
-            let mut perm = md.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            perm.set_readonly(false);
-            let _ = std::fs::set_permissions(p, perm);
+            let _ = crate::fs::fastdel::make_writable(p, &md);
             if md.is_dir() {
                 std::fs::remove_dir_all(p)
             } else {
@@ -2140,5 +2276,147 @@ mod tests {
         assert_eq!(std::fs::read(d.join("a.txt")).unwrap(), b"created since");
         assert_eq!(std::fs::read(d.join("b.txt")).unwrap(), b"renamed");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    mod links {
+        use super::*;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        fn target(p: &Path) -> String {
+            std::fs::read_link(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())).to_string_lossy().into_owned()
+        }
+
+        /// Laid out like the frameworks of a macOS application.
+        fn bundle(at: &Path) {
+            write(&at.join("Versions/A/lib"), &data(2_000_000));
+            write(&at.join("Versions/A/Resources/info"), b"i");
+            symlink("A", at.join("Versions/Current")).unwrap();
+            symlink("Versions/Current/lib", at.join("lib")).unwrap();
+            symlink("Versions/Current/Resources", at.join("Resources")).unwrap();
+            symlink("nowhere", at.join("broken")).unwrap();
+        }
+
+        fn check(at: &Path) {
+            assert_eq!(target(&at.join("Versions/Current")), "A");
+            assert_eq!(target(&at.join("lib")), "Versions/Current/lib");
+            assert_eq!(target(&at.join("Resources")), "Versions/Current/Resources");
+            assert_eq!(target(&at.join("broken")), "nowhere");
+            assert_eq!(std::fs::read(at.join("lib")).unwrap(), data(2_000_000));
+            assert_eq!(std::fs::read(at.join("Resources/info")).unwrap(), b"i");
+        }
+
+        #[test]
+        fn links_are_copied_as_links() {
+            for (is_move, parallel) in [(false, 1), (false, 4), (true, 1)] {
+                let d = tmpdir(&format!("links-{is_move}-{parallel}"));
+                let (src, dest) = (d.join("s/X.framework"), d.join("t"));
+                bundle(&src);
+                std::fs::create_dir_all(&dest).unwrap();
+                let st = go(std::slice::from_ref(&src), &dest, is_move, false, None, parallel);
+                check(&dest.join("X.framework"));
+                assert_eq!(src.exists(), !is_move);
+                let s = st.lock();
+                assert!(s.failed.is_empty(), "{:?}", s.failed);
+                // Links count for one item without content.
+                assert_eq!((s.done_bytes, s.total_bytes), (2_000_001, 2_000_001));
+                assert_eq!(s.done_items, s.total_items + 1, "the walk does not count the folder itself");
+                drop(s);
+                let _ = std::fs::remove_dir_all(&d);
+            }
+        }
+
+        #[test]
+        fn a_link_to_a_folder_is_not_its_content() {
+            let d = tmpdir("links-dir");
+            write(&d.join("real/x.txt"), b"content");
+            std::fs::create_dir_all(d.join("t")).unwrap();
+            symlink(d.join("real"), d.join("alias")).unwrap();
+            // Moved by copy: only the link goes.
+            go(&[d.join("alias")], &d.join("t"), true, false, None, 1);
+            assert_eq!(target(&d.join("t/alias")), d.join("real").to_string_lossy());
+            assert!(!is_link(&d.join("alias")));
+            assert_eq!(std::fs::read(d.join("real/x.txt")).unwrap(), b"content");
+            // Copied into the folder it leads to: allowed, nothing is walked.
+            go(&[d.join("t/alias")], &d.join("real"), false, false, None, 1);
+            assert!(is_link(&d.join("real/alias")));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn conflicts_look_at_the_link_itself() {
+            let d = tmpdir("links-conflict");
+            write(&d.join("doc"), b"document");
+            write(&d.join("s/a"), b"new");
+            write(&d.join("s/dir/b"), b"new");
+            std::fs::create_dir_all(d.join("t/dir")).unwrap();
+            symlink("missing", d.join("t/a")).unwrap();
+            symlink("missing", d.join("t/dir/b")).unwrap();
+            let srcs = [d.join("s/a"), d.join("s/dir")];
+            // A broken link is an existing item: asked about.
+            go(&srcs, &d.join("t"), false, false, Some(ConflictChoice::Skip), 1);
+            assert_eq!(target(&d.join("t/a")), "missing");
+            assert_eq!(target(&d.join("t/dir/b")), "missing");
+            // Replacing a link leaves what it leads to.
+            std::fs::remove_file(d.join("t/a")).unwrap();
+            symlink(d.join("doc"), d.join("t/a")).unwrap();
+            go(&srcs, &d.join("t"), false, false, Some(ConflictChoice::Replace), 1);
+            assert!(!is_link(&d.join("t/a")));
+            assert_eq!(std::fs::read(d.join("t/a")).unwrap(), b"new");
+            assert_eq!(std::fs::read(d.join("doc")).unwrap(), b"document");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_link_never_replaces_its_own_target() {
+            let d = tmpdir("links-self");
+            write(&d.join("real/f"), b"content");
+            std::fs::create_dir_all(d.join("s")).unwrap();
+            symlink(d.join("real/f"), d.join("s/f")).unwrap();
+            for is_move in [false, true] {
+                go(&[d.join("s/f")], &d.join("real"), is_move, false, Some(ConflictChoice::Replace), 1);
+                assert!(!is_link(&d.join("real/f")));
+                assert_eq!(std::fs::read(d.join("real/f")).unwrap(), b"content");
+            }
+            // Two different links to the same file are two items.
+            std::fs::create_dir_all(d.join("t")).unwrap();
+            symlink(d.join("real/f"), d.join("t/f")).unwrap();
+            go(&[d.join("s/f")], &d.join("t"), true, false, Some(ConflictChoice::Replace), 1);
+            assert!(!is_link(&d.join("s/f")) && is_link(&d.join("t/f")));
+            assert_eq!(std::fs::read(d.join("real/f")).unwrap(), b"content");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn pipes_are_reported_and_do_not_block() {
+            use std::os::unix::ffi::OsStrExt;
+            let d = tmpdir("links-fifo");
+            write(&d.join("s/dir/a"), b"a");
+            let fifo = std::ffi::CString::new(d.join("s/dir/pipe").as_os_str().as_bytes()).unwrap();
+            // SAFETY: valid C string.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            std::fs::create_dir_all(d.join("t")).unwrap();
+            let st = go(&[d.join("s/dir")], &d.join("t"), true, false, None, 1);
+            assert_eq!(st.lock().failed.len(), 1);
+            assert!(d.join("t/dir/a").exists() && !d.join("t/dir/pipe").exists());
+            assert!(d.join("s/dir/pipe").exists(), "not copied: kept");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn private_folders_stay_private() {
+            let d = tmpdir("links-private");
+            write(&d.join("s/keys/k"), b"k");
+            let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            std::fs::set_permissions(d.join("s/keys"), std::fs::Permissions::from_mode(0o500)).unwrap();
+            std::fs::create_dir_all(d.join("t")).unwrap();
+            go(&[d.join("s/keys")], &d.join("t"), false, false, None, 1);
+            assert_eq!(mode(d.join("t/keys")), 0o700);
+            // A refused deletion does not open the file to everyone.
+            let md = std::fs::symlink_metadata(d.join("s/keys")).unwrap();
+            crate::fs::fastdel::make_writable(&d.join("s/keys"), &md).unwrap();
+            assert_eq!(mode(d.join("s/keys")), 0o700);
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 }

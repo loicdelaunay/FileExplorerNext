@@ -1,0 +1,6 @@
+"NSDesktopFolderUsageDescription" = "To show and manage the files of your Desktop.";
+"NSDocumentsFolderUsageDescription" = "To show and manage the files of your Documents folder.";
+"NSDownloadsFolderUsageDescription" = "To show and manage the files of your Downloads folder.";
+"NSRemovableVolumesUsageDescription" = "To show and manage the files of your external disks.";
+"NSNetworkVolumesUsageDescription" = "To show and manage the files of your network volumes.";
+"NSFileProviderDomainUsageDescription" = "To show and manage the files of your cloud storage.";

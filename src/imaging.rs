@@ -60,7 +60,7 @@ fn decode_jpeg(path: &Path, max_side: u32) -> Option<RgbaImage> {
     let mut rgba = Vec::with_capacity(n * 4);
     match info.pixel_format {
         jpeg_decoder::PixelFormat::RGB24 => {
-            for px in pixels.chunks_exact(3).take(n) {
+            for px in pixels.as_chunks::<3>().0.iter().take(n) {
                 rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
         }
@@ -70,13 +70,13 @@ fn decode_jpeg(path: &Path, max_side: u32) -> Option<RgbaImage> {
             }
         }
         jpeg_decoder::PixelFormat::L16 => {
-            for px in pixels.chunks_exact(2).take(n) {
+            for px in pixels.as_chunks::<2>().0.iter().take(n) {
                 let l = px[0];
                 rgba.extend_from_slice(&[l, l, l, 255]);
             }
         }
         jpeg_decoder::PixelFormat::CMYK32 => {
-            for px in pixels.chunks_exact(4).take(n) {
+            for px in pixels.as_chunks::<4>().0.iter().take(n) {
                 let k = 255 - px[3] as u32;
                 let c = |v: u8| (((255 - v as u32) * k) / 255) as u8;
                 rgba.extend_from_slice(&[c(px[0]), c(px[1]), c(px[2]), 255]);

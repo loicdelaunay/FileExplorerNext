@@ -1,7 +1,7 @@
 //! Operating system integration. Windows gets the native shell behaviour
 //! (ShellExecute, native "Open with" / "Properties" dialogs, CF_HDROP clipboard,
 //! shell thumbnails and icons), macOS its own (Quick Look, NSWorkspace, Trash,
-//! AppKit drag and drop); Linux gets reasonable fallbacks.
+//! drags through GPUI); Linux gets reasonable fallbacks.
 
 #[cfg(windows)]
 mod windows;
@@ -22,6 +22,25 @@ pub use self::macos::*;
 mod unix;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use self::unix::*;
+
+/// Only macOS shows the same files at several places, keeps attributes
+/// outside of the content and protects folders by privacy settings.
+#[cfg(not(target_os = "macos"))]
+mod elsewhere {
+    use std::path::Path;
+
+    pub fn is_duplicate_dir(_path: &Path) -> bool {
+        false
+    }
+
+    pub fn copy_extended(_src: &Path, _dst: &Path) {}
+
+    pub fn explain_denied(e: &std::io::Error) -> String {
+        e.to_string()
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub use self::elsewhere::*;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

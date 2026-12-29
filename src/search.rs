@@ -161,6 +161,8 @@ pub(crate) fn is_system_dir(path: &std::path::Path) -> bool {
             name.as_str(),
             "windows" | "program files" | "program files (x86)" | "programdata" | "$recycle.bin" | "system volume information" | "$windows.~bt" | "$windows.~ws" | "recovery"
         ) && path.parent().is_some_and(|p| p.parent().is_none())
+    } else if cfg!(target_os = "macos") {
+        matches!(path.to_str(), Some("/System" | "/Library" | "/private" | "/usr" | "/bin" | "/sbin" | "/dev" | "/cores" | "/Network"))
     } else {
         matches!(path.to_str(), Some("/proc" | "/sys" | "/dev" | "/run" | "/boot" | "/usr" | "/lib" | "/lib64" | "/bin" | "/sbin" | "/snap" | "/var/lib"))
     }

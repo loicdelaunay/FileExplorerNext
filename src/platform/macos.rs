@@ -173,7 +173,7 @@ fn to_rgba(img: &CGImage) -> Option<ShellImage> {
     let rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w as f64, height: h as f64 } };
     CGContext::draw_image(Some(&ctx), rect, Some(img));
     drop(ctx);
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         if a != 0 && a != 255 {
             for c in &mut p[..3] {
@@ -264,12 +264,23 @@ pub fn is_external_location(path: &Path) -> bool {
     best.is_some_and(|m| m.flags & MNT_LOCAL == 0 || m.path.starts_with("/Volumes"))
 }
 
+/// Copies a file at once by sharing its blocks (APFS), with its dates and
+/// attributes. False: not possible here (other volume, other file system).
+pub fn clone_file(src: &Path, dst: &Path) -> bool {
+    let (Some(s), Some(d)) = (c_path(src), c_path(dst)) else { return false };
+    // SAFETY: valid C strings, no state.
+    unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) == 0 }
+}
+
+fn c_path(p: &Path) -> Option<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(p.as_os_str().as_bytes()).ok()
+}
+
 /// Copies what the content does not hold: extended attributes (Finder tags,
 /// custom icons, resource forks) and access rights.
 pub fn copy_extended(src: &Path, dst: &Path) {
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
-    if let (Ok(s), Ok(d)) = (c(src), c(dst)) {
+    if let (Some(s), Some(d)) = (c_path(src), c_path(dst)) {
         // SAFETY: valid C strings, no state.
         unsafe { libc::copyfile(s.as_ptr(), d.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_XATTR | libc::COPYFILE_ACL) };
     }
@@ -295,23 +306,6 @@ pub fn accent_color() -> Option<[u8; 3]> {
             _ => [0x0B, 0x57, 0xD0],
         })
     })
-}
-
-pub fn ui_font_candidates() -> Vec<PathBuf> {
-    ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"].iter().map(PathBuf::from).collect()
-}
-
-/// The same variable font, drawn bolder (see `ui::fonts`).
-pub fn semibold_font_candidates() -> Vec<PathBuf> {
-    ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"].iter().map(PathBuf::from).collect()
-}
-
-pub fn fallback_font_candidates() -> Vec<(PathBuf, u32)> {
-    vec![
-        (PathBuf::from("/System/Library/Fonts/Hiragino Sans GB.ttc"), 0),
-        (PathBuf::from("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"), 0),
-        (PathBuf::from("/System/Library/Fonts/Apple Symbols.ttf"), 0),
-    ]
 }
 
 /// Lets the system favour the other threads (and the efficiency cores).
@@ -386,6 +380,22 @@ pub fn trash_item_files(item: &trash::TrashItem) -> Option<(PathBuf, PathBuf)> {
     let p = PathBuf::from(&item.id);
     std::fs::symlink_metadata(&p).ok()?;
     Some((p.clone(), p))
+}
+
+/// Another way to the same files, or to other volumes: not entered when
+/// walking from "/" (the disks of /Volumes are walked on their own).
+pub fn is_duplicate_dir(path: &Path) -> bool {
+    matches!(path.to_str(), Some("/System/Volumes" | "/Volumes" | "/.vol" | "/.nofollow" | "/.resolve"))
+}
+
+/// Why a folder cannot be read. EPERM is the answer of the privacy settings,
+/// usual access rights say EACCES.
+pub fn explain_denied(e: &std::io::Error) -> String {
+    if e.raw_os_error() == Some(libc::EPERM) {
+        privacy_hint()
+    } else {
+        e.to_string()
+    }
 }
 
 /// Explains a refusal of the privacy settings.

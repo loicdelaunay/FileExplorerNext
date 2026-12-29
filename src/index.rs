@@ -135,6 +135,11 @@ impl RootIndex {
             .find_any(|&i| util::paths_equal(&self.full_path(i), path))
     }
 
+    /// Was the inside of this folder crawled? (See `crawl`.)
+    fn crawled_inside(&self, id: u32, path: &Path) -> bool {
+        id == 0 || (self.nodes[id as usize].flags & (F_HIDDEN | F_SYSTEM | F_LINK) == 0 && !crate::platform::is_duplicate_dir(path))
+    }
+
     fn entry(&self, id: u32) -> FileEntry {
         let n = &self.nodes[id as usize];
         let path = self.full_path(id);
@@ -479,7 +484,7 @@ pub fn covers(path: &Path) -> bool {
         .roots
         .read()
         .iter()
-        .any(|r| r.complete && util::path_starts_with(path, &r.root))
+        .any(|r| r.complete && crate::fs::walk::reaches(&r.root, path))
 }
 
 /// Searches the index. Returns `None` if the scope is not indexed.
@@ -501,6 +506,9 @@ pub fn search(
         return None; // partial index: a live walk finds everything
     }
     let scope_id = idx.resolve(scope)?;
+    if !idx.crawled_inside(scope_id, scope) {
+        return None;
+    }
     let mut hits: Vec<u32> = idx
         .nodes
         .par_iter()

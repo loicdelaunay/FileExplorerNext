@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>fr</string>
+    </array>
+    <key>CFBundleDisplayName</key>
+    <string>File Explorer Next</string>
+    <key>CFBundleName</key>
+    <string>File Explorer Next</string>
+    <key>CFBundleExecutable</key>
+    <string>FileExplorerNext</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.loicdelaunay.FileExplorerNext</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>@MINIMUM@</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>MIT License</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <!-- Folders can be opened with it ("Open With"), the Finder stays the default. -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Folder</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.folder</string>
+            </array>
+        </dict>
+    </array>
+    <!-- Shown by macOS when it asks for access (translated in fr.lproj). -->
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>To show and manage the files of your Desktop.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>To show and manage the files of your Documents folder.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>To show and manage the files of your Downloads folder.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>To show and manage the files of your external disks.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>To show and manage the files of your network volumes.</string>
+    <key>NSFileProviderDomainUsageDescription</key>
+    <string>To show and manage the files of your cloud storage.</string>
+</dict>
+</plist>
